@@ -1,5 +1,6 @@
 <!--
 SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+SPDX-FileCopyrightText: 2026 Marko Malenic <mmalenic1@gmail.com>
 
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
@@ -17,7 +18,7 @@ cargo xtask             # usage
 Tooling is controlled by `rust-toolchain.toml`. On a fresh host you'll typically need the Rust source component and a flasher (we use `espflash` below as an example):
 
 ```
-rustup toolchain install stable --component rust-src
+rustup toolchain install
 cargo install espflash --locked
 ```
 
@@ -37,31 +38,34 @@ rustup target add thumbv8m.main-none-eabihf
 cargo install probe-rs-tools --locked   # SWD flashing + logs
 ```
 
+They are not wired into `cargo xtask` yet; see
+[`ssh-stamp-rp2350/README.md`](../ssh-stamp-rp2350/README.md) for the plain
+cargo commands that build and flash them.
+
 ## Building
 
-Pass either a **board** (builds the firmware binary) or a bare **chip**
-(builds the library only, for chips with no board definition yet):
+Name either a **board** (builds the firmware binary) or a library only **chip**
+(for chips with no board definition yet), then write the rest of the line as
+you would for plain cargo:
 
 ```
-cargo xtask build esp32c6-devkitc                    # a board
-cargo xtask build esp32c3                            # a chip, library only
-cargo xtask build waveshare-esp32-s3-touch-lcd-43    # Xtensa, picks the esp toolchain itself
-cargo xtask build w6300-evb-pico2                    # RP2350, wired Ethernet
+cargo xtask esp32c6-devkitc build --release                    # a board
+cargo xtask esp32c3 build --release                            # a chip, library only
+cargo xtask waveshare-esp32-s3-touch-lcd-43 build --release    # Xtensa, picks the esp toolchain itself
 ```
 
-Optional features and profiles are flags rather than separate commands, and
-anything after `--` goes straight to cargo:
+Because the rest of the line is cargo's, every cargo flag works unchanged:
 
 ```
-cargo xtask build esp32c6-devkitc --features sftp-ota
-cargo xtask build waveshare-esp32-s3-touch-lcd-43 --features can-no-ack
-cargo xtask build esp32c6-devkitc --profile dev -- --timings
+cargo xtask esp32c6-devkitc build --release --features sftp-ota
+cargo xtask waveshare-esp32-s3-touch-lcd-43 build --release --features can-no-ack
+cargo xtask esp32c6-devkitc build --timings
+cargo xtask esp32c6-devkitc tree -i esp-hal
 ```
 
-You do not need to remember which targets need `+esp`, `-Zbuild-std` or a
-special profile: that lives in [`xtask/targets.toml`](../xtask/targets.toml)
-and in the `[build]` section of each board definition under
-`ssh-stamp-esp32-boards/boards/` or `ssh-stamp-rp2350-boards/boards/`.
+You do not need to remember which targets need `+esp` or `-Zbuild-std`:
+that lives in [`xtask/src/board.rs`](../xtask/src/board.rs), and
+`cargo xtask list` prints the known boards.
 
 ## Flashing
 
@@ -69,52 +73,87 @@ and in the `[build]` section of each board definition under
 configured per target triple in `.cargo/config.toml`):
 
 ```
-cargo xtask run esp32c6-devkitc
+cargo xtask esp32c6-devkitc run --release
 ```
 
 ## Everything CI checks
 
 ```
-cargo xtask clippy      # one board per platform, plus the host crates
-cargo xtask fmt         # --check to verify instead of rewrite
-cargo xtask doc         # rustdoc, one tree per platform's target triple
-cargo xtask test        # host-side crates
-cargo xtask ci          # all of the above, for every board and chip
+cargo xtask esp32c6-devkitc build --release    # one CI job per board and chip
+cargo xtask esp32c6-devkitc clippy --release -- -D warnings
+cargo clippy -p xtask --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+cargo test              # host-side crates, scoped by workspace default-members
+RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
+  cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
 ```
 
-`clippy` takes an optional target when you only care about one, including
-the reserved name `host` for the crates that build for the host:
-
-```
-cargo xtask clippy w6300-evb-pico2
-cargo xtask clippy host
-```
-
-There is no `--workspace` equivalent, deliberately: the members target
-three different architectures and some are host-side, so a single cargo
-invocation would try to build them all for whichever target happened to be
-the default.
+Docs build against a board so the build script generates a real pin layout
+for the crate front pages.
 
 ## Adding a board
 
 1. Drop a `boards/<name>.toml` into the relevant BSP crate, with the pin map
-   and a `[build]` section naming its chip:
+   and a `[build]` section naming its chip. BSP crates live under
+   `boards/ssh-stamp-<manufacturer>/`; for Espressif boards the file goes in
+   `boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards/`:
    ```toml
+   [pins]
+   uart_rx = 10
+   uart_tx = 11
+   # can_tx / can_rx and i2c_sda / i2c_scl for the buses the board breaks
+   # out; leave out the ones it does not, they show up as `x` in the catalog
+
    [build]
    chip = "esp32c6"
    # features = ["can"]   # optional: features this board always needs
    ```
 2. Add the matching `board-<name>` feature in that platform's `Cargo.toml`.
+3. Register the board in `BOARDS` in
+   [`xtask/src/board.rs`](../xtask/src/board.rs) using the name, feature, target
+   triple, toolchain and RAM windows. This is what `cargo xtask list` will use.  
+   Add it to the matrix in `.github/workflows/build.yml` if it should get its own CI job.
 
-That is it — `cargo xtask list` picks it up by scanning the boards
-directory, so no alias, matrix entry or xtask code has to change.
+The `build.rs` validates the feature against the TOML files, and the
+pin layout on the crate's documentation front page is regenerated from
+them on the next doc build.
 
-## Adding a chip or a new vendor
+## Adding a chip
 
-Add a `[chips.<name>]` entry to `xtask/targets.toml` with its target triple
-(plus `toolchain`, `build-std` or `profile` if it needs them). A whole new
-manufacturer is a `[platforms.<vendor>]` entry pointing at that vendor's
-crate and boards directory, plus the `default-board` and `doc-packages`
-that single-target jobs use; nothing in the xtask code is
-Espressif-specific. `[platforms.raspberrypi]` is a worked example — the
-RP2350 port was added without touching a line of xtask code.
+Add a `Chip` entry to `CHIPS` in [`xtask/src/board.rs`](../xtask/src/board.rs) with its target triple and
+toolchain.
+
+## Releasing
+
+A `vX.Y.Z` tag builds firmware images for every board and attaches them to a
+GitHub Release. The same tag publishes the crates to crates.io, and docs.rs
+then builds their API documentation.
+
+1. Bump `version` under `[workspace.package]` in the root `Cargo.toml`, and
+   the matching `version` of the workspace crates under
+   `[workspace.dependencies]`. Every crate shares that one version.
+2. Merge, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+`ssh-stamp-esp32-hil` and `xtask` have `publish = false` and are never
+published.
+
+How docs.rs builds each crate (target, features, cfgs) is set in its
+`[package.metadata.docs.rs]` table. It does not read `.cargo/config.toml`, so
+settings from there that the docs need are repeated in that table.
+
+The CI job publishes through crates.io trusted publishing, which needs the
+crate to already exist on crates.io. The first release of a new crate is
+therefore published by hand:
+
+```
+cargo login
+cargo publish -p ssh-stamp-board-codegen    # host crate, published first
+RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
+  cargo publish --workspace --exclude ssh-stamp-board-codegen \
+  --target riscv32imac-unknown-none-elf
+```
+
+Then, in each crate's settings on crates.io, add `brainstorm/ssh-stamp` with
+workflow `release.yml` as a trusted publisher, and invite the other
+maintainers as owners.

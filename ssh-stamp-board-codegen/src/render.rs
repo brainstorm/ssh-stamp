@@ -35,10 +35,11 @@ pub fn feature_list<E>(boards: &[Board<E>]) -> String {
         .join(", ")
 }
 
-/// Render an optional value for a catalog cell, using an em dash for `None`.
+/// Render an optional value for a catalog cell, using `x` for `None` (the
+/// catalog's "not supported or not tested on this board" marker).
 #[must_use]
-pub fn or_dash<T: fmt::Display>(value: Option<T>) -> String {
-    value.map_or_else(|| "—".to_string(), |v| v.to_string())
+pub fn or_x<T: fmt::Display>(value: Option<T>) -> String {
+    value.map_or_else(|| "x".to_string(), |v| v.to_string())
 }
 
 #[cfg(test)]

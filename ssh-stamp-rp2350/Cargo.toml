@@ -4,16 +4,21 @@
 
 [package]
 name = "ssh-stamp-rp2350"
-version = "0.1.0"
-edition = "2024"
 authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
 description = "RP2350 / Pico 2 port of ssh-stamp, Ethernet via WIZnet W6300 (W6300-EVB-Pico2)"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/brainstorm/ssh-stamp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Not published yet: the hardened embassy-net-wiznet is wired in through the
+# workspace's `[patch.crates-io]`, which does not apply to a published crate,
+# so a crates.io build would get the unpatched driver.
+publish = false
 
 [dependencies]
-ssh-stamp = { path = ".." }
-ssh-stamp-hal = { path = "../ssh-stamp-hal" }
+ssh-stamp = { workspace = true }
+ssh-stamp-hal = { workspace = true }
 ssh-stamp-rp2350-boards = { path = "../ssh-stamp-rp2350-boards", optional = true }
 
 embassy-sync = { workspace = true }
@@ -56,8 +61,12 @@ getrandom = { version = "0.4" }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
 # ssh-stamp pulls `extern crate alloc` (sunset, ed25519-dalek), so the
-# final binary has to provide a global allocator.
-embedded-alloc = "0.7"
+# final binary has to provide a global allocator. linked_list_allocator
+# rather than embedded-alloc: its `init_from_slice` is safe, and the
+# workspace forbids `unsafe_code`.
+linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
+# Wipes the getrandom backend's staging block.
+zeroize = { version = "1", default-features = false }
 
 # Logging over the Pico 2's built-in USB: no debug probe or TTL adapter
 # needed, which matters because this board has no WiFi fallback if the

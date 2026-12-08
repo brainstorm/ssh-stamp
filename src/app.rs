@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+// SPDX-FileCopyrightText: 2026 Marko Malenic <mmalenic1@gmail.com>
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,8 +14,12 @@
 use core::result::Result;
 
 use embassy_futures::select::{Either3, select3};
-use embassy_net::{IpListenEndpoint, Stack, tcp::TcpSocket};
+use embassy_net::{
+    IpListenEndpoint, Stack,
+    tcp::{AcceptError, TcpSocket},
+};
 use embassy_sync::{blocking_mutex::raw::NoopRawMutex, channel::Channel};
+use embassy_time::{Duration, with_timeout};
 use heapless::String;
 use log::{debug, error, info, warn};
 use ssh_stamp_hal::{BandMode, WifiApConfigStatic};
@@ -22,16 +27,27 @@ use ssh_stamp_hal::{BandMode, WifiApConfigStatic};
 use sunset::ChanHandle;
 use sunset::SignKey;
 use sunset_async::SunsetMutex;
+#[cfg(feature = "mem-probe")]
+use {
+    core::pin::pin,
+    embassy_futures::select::{Either, select},
+    embassy_time::Timer,
+};
 
 use crate::config::SSHStampConfig;
 use crate::handle::{self, SessionType};
+use crate::json;
+use crate::mem_probe::{Checkpoint, checkpoint, mark_kex_start, replay_checkpoints};
 use crate::platform::PlatformServices;
 use crate::serial::BufferedSerial;
 use crate::serve;
-use crate::settings::{SSH_STAMP_IDENT, UART_BUFFER_SIZE, WIFI_PASSWORD_CHARS};
+use crate::settings::{TCP_RX_BUF, TCP_TX_BUF, UART_BUFFER_SIZE, WIFI_PASSWORD_CHARS};
+
+/// How long to wait for the client to acknowledge each step of closing.
+const TCP_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Ensures a `WiFi` password exists, persists a freshly-generated one if not,
-/// prints the SSH hostkey fingerprint, and returns a ready-to-use
+/// prints the `boot` JSON line (see [`json::Boot`]), and returns a ready-to-use
 /// [`WifiApConfigStatic`] for a [`ssh_stamp_hal::WifiHal`] implementation.
 ///
 /// The returned config resolves the `[0xFF; 6]` random-MAC sentinel to a
@@ -52,8 +68,6 @@ pub async fn prepare_ap_config<P: PlatformServices>(
 ) -> Result<WifiApConfigStatic, sunset::Error> {
     let mut guard = config.lock().await;
 
-    info!("SSH server ident: {SSH_STAMP_IDENT}");
-
     if guard.wifi_ap_pw.is_empty() {
         let pw = generate_wifi_password()?;
         warn!("wifi_pw missing from config, generated new password");
@@ -63,17 +77,10 @@ pub async fn prepare_ap_config<P: PlatformServices>(
             .await
             .map_err(|_| sunset::error::BadUsage.build())?;
     }
-    info!("WIFI PSK: {}", guard.wifi_ap_pw);
 
     let mac = guard
         .resolve_mac()
         .map_err(|_| sunset::error::BadUsage.build())?;
-    info!(
-        "WIFI MAC: {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
-    );
-
-    print_hostkey_fingerprint(&guard.hostkey);
 
     // Resolve band mode from the stored u8 (0=2.4G, 1=5G, 2=Auto).
     // 5GHz is only available on the ESP32-C5; other chips silently fall
@@ -82,7 +89,14 @@ pub async fn prepare_ap_config<P: PlatformServices>(
     // Channel 1 for 2.4GHz, channel 36 for 5GHz/Auto (esp-radio default).
     let channel = if guard.wifi_ap_band == 0 { 1 } else { 36 };
 
-    info!("WIFI AP band: {band:?} (channel {channel})");
+    platform.console_print(format_args!(
+        "{}",
+        json::Pretty::new(json::Boot {
+            config: &guard,
+            mac,
+            channel,
+        })
+    ));
 
     Ok(WifiApConfigStatic {
         ap_ssid: guard.wifi_ap_ssid.clone(),
@@ -93,6 +107,82 @@ pub async fn prepare_ap_config<P: PlatformServices>(
         band,
         mac,
     })
+}
+
+/// Logs the access point credentials.
+#[cfg(feature = "mem-probe")]
+fn log_ap_credentials(config: &SSHStampConfig) {
+    log::info!("WIFI SSID: {}", config.wifi_ap_ssid);
+    log::info!("WIFI PSK: {}", config.wifi_ap_pw);
+}
+
+/// Accepts TCP connections for the server loop.
+///
+/// When running the benchmarking code, the device should wait for the host to connect before
+/// replaying checkpoints, otherwise a race condition occurs and frequently the bench fails
+/// and is flaky. This does not actually affect any of the checkpoint measurement times.
+#[cfg(feature = "mem-probe")]
+struct SessionAcceptor {
+    awaiting_first_session: bool,
+}
+
+#[cfg(feature = "mem-probe")]
+impl SessionAcceptor {
+    fn new() -> Self {
+        Self {
+            awaiting_first_session: true,
+        }
+    }
+
+    /// Accepts a TCP connection on the socket. This will wait until the host
+    /// connects in a loop.
+    async fn accept(
+        &mut self,
+        tcp_socket: &mut TcpSocket<'_>,
+        endpoint: IpListenEndpoint,
+        config: &SunsetMutex<SSHStampConfig>,
+    ) -> Result<(), AcceptError> {
+        if !self.awaiting_first_session {
+            return tcp_socket.accept(endpoint).await;
+        }
+
+        let mut accept = pin!(tcp_socket.accept(endpoint));
+        let accepted = loop {
+            match select(&mut accept, Timer::after_secs(3)).await {
+                Either::First(accepted) => break accepted,
+                Either::Second(()) => {
+                    replay_checkpoints();
+                    log_ap_credentials(&*config.lock().await);
+                }
+            }
+        };
+
+        if accepted.is_ok() {
+            self.awaiting_first_session = false;
+        }
+        accepted
+    }
+}
+
+/// Accepts TCP connections for the server loop.
+#[cfg(not(feature = "mem-probe"))]
+struct SessionAcceptor;
+
+#[cfg(not(feature = "mem-probe"))]
+impl SessionAcceptor {
+    fn new() -> Self {
+        Self
+    }
+
+    /// Accepts a TCP connection on the socket.
+    async fn accept(
+        &mut self,
+        tcp_socket: &mut TcpSocket<'_>,
+        endpoint: IpListenEndpoint,
+        _config: &SunsetMutex<SSHStampConfig>,
+    ) -> Result<(), AcceptError> {
+        tcp_socket.accept(endpoint).await
+    }
 }
 
 /// Runs the SSH server loop forever: accept TCP, run SSH, bridge to UART,
@@ -111,23 +201,30 @@ where
     U: BufferedSerial,
     P: PlatformServices,
 {
-    let mut rx_buffer = [0u8; 1536];
-    let mut tx_buffer = [0u8; 1536];
+    let mut rx_buffer = [0u8; TCP_RX_BUF];
+    let mut tx_buffer = [0u8; TCP_TX_BUF];
 
+    checkpoint(Checkpoint::TcpListening);
+    replay_checkpoints();
+    #[cfg(feature = "mem-probe")]
+    log_ap_credentials(&*config.lock().await);
+    let mut acceptor = SessionAcceptor::new();
     loop {
         debug!("HSM: accepting TCP on port 22");
         let mut tcp_socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
-        if let Err(e) = tcp_socket
-            .accept(IpListenEndpoint {
-                addr: None,
-                port: 22,
-            })
-            .await
-        {
+        let endpoint = IpListenEndpoint {
+            addr: None,
+            port: 22,
+        };
+
+        if let Err(e) = acceptor.accept(&mut tcp_socket, endpoint, config).await {
             error!("TCP accept error: {e:?}");
             continue;
         }
         debug!("HSM: TCP connected on port 22");
+
+        mark_kex_start();
+        checkpoint(Checkpoint::TcpAccept);
 
         let mut inbuf = [0u8; UART_BUFFER_SIZE];
         let mut outbuf = [0u8; UART_BUFFER_SIZE];
@@ -149,13 +246,39 @@ where
         let (mut rsock, mut wsock) = tcp_socket.split();
         let server = ssh_server.run(&mut rsock, &mut wsock);
 
-        match select3(server, connection, bridge).await {
+        let reboot = match select3(server, connection, bridge).await {
+            Either3::Second(Ok(())) => true,
             Either3::First(r) | Either3::Second(r) | Either3::Third(r) => {
                 if let Err(e) = r {
-                    debug!("Session ended: {e}");
+                    warn!("Session ended: {e}");
                 }
+                false
             }
+        };
+
+        close_tcp(&mut tcp_socket).await;
+        if reboot {
+            info!("Rebooting to apply the configuration changes...");
+            platform.reset();
         }
+    }
+}
+
+/// Closes the TCP connection so the client sees the session end.
+///
+/// Dropping a `TcpSocket` only removes it from the stack, sending neither FIN
+/// nor RST, which leaves the client in a session that no longer exists until
+/// its own TCP timeout, unable to leave it with Ctrl-C or Ctrl-D. Closing
+/// sends a FIN after any unsent data; a peer that does not acknowledge it in
+/// time is sent an RST instead.
+async fn close_tcp(socket: &mut TcpSocket<'_>) {
+    socket.close();
+    if with_timeout(TCP_CLOSE_TIMEOUT, socket.flush())
+        .await
+        .is_err()
+    {
+        socket.abort();
+        let _ = with_timeout(TCP_CLOSE_TIMEOUT, socket.flush()).await;
     }
 }
 

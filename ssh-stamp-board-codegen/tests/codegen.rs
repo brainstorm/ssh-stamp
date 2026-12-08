@@ -13,7 +13,7 @@
 use std::path::Path;
 
 use board_codegen::emit::{Column, MacroShell, PinField::Pin, Pins};
-use board_codegen::{Board, Target, emit, load_boards_from, or_dash};
+use board_codegen::{Board, Target, emit, load_boards_from, or_x};
 use serde::Deserialize;
 
 /// Stand-in for a real target's extra TOML tables. Deliberately reads both
@@ -100,23 +100,24 @@ fn emits_the_board_trait_above_the_impls_that_need_it() {
 }
 
 #[test]
-fn catalog_renders_extra_columns_and_dashes_missing_values() {
+fn catalog_renders_extra_columns_and_marks_missing_values() {
     let extra = [Column {
         header: "Widget",
-        cell: |b: &Board<TestExt>| or_dash(b.ext.pins.widget_pin),
+        cell: |b: &Board<TestExt>| or_x(b.ext.pins.widget_pin),
     }];
 
-    let mut out = String::new();
-    emit::catalog(&mut out, &boards(), &extra).unwrap();
+    let out = emit::catalog(&boards(), &extra, "\nA target note.\n").unwrap();
 
-    assert!(out.contains("| Board feature | UART RX | UART TX | Widget | URL |"));
-    assert!(out.contains("|---|---|---|---|---|"));
-    assert!(
-        out.contains("| `board-alpha-devkit` | 10 | 11 | 7 | <https://example.invalid/alpha> |")
-    );
-    // No url and no widget: both fall back to an em dash.
-    assert!(out.contains("| `board-beta-plain` | 2 | 3 | — | — |"));
-    assert!(out.contains("pub mod board_catalog {}"));
+    assert!(out.starts_with("# Board catalog\n"));
+    assert!(out.contains("| Board | Chip | UART RX | UART TX | Widget |\n|---|---|---|---|---|\n"));
+    // The URL becomes the board name's link; the chip comes from `[build]`.
+    assert!(out.contains(
+        "| [`alpha-devkit`](https://example.invalid/alpha) | testchip | 10 | 11 | 7 |\n"
+    ));
+    // No url, no chip, no widget: plain name and `x` cells.
+    assert!(out.contains("| `beta-plain` | x | 2 | 3 | x |\n"));
+    assert!(out.contains("\nA target note.\n"));
+    assert!(!out.contains("{table}") && !out.contains("{notes}"));
 }
 
 #[test]
@@ -216,7 +217,6 @@ fn generated_file_parses_as_rust() {
     emit::header(&mut out);
     emit::board_trait(&mut out);
     emit::structs(&mut out, &boards).unwrap();
-    emit::catalog(&mut out, &boards, &[]).unwrap();
     emit::uart_pins(&mut out, &CONCRETE, &boards);
     emit::select_board(&mut out, &boards);
 

@@ -1,24 +1,43 @@
 # SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+# SPDX-FileCopyrightText: 2026 Marko Malenic <mmalenic1@gmail.com>
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Release workflow: builds pre-compiled firmware binaries for all ports/targets,
-# generates an SBOM (SPDX) using Anchore Syft, and attaches everything to a
-# GitHub Release.
+# Release workflow: builds a pre-compiled firmware image for every supported
+# board, generates an SBOM (SPDX) using Anchore Syft, and attaches everything to
+# a GitHub Release.
 #
-# Triggered by pushing a version tag (e.g. v0.3.0).
+# Assets are named per board (ssh-stamp-<board>.bin/.elf), not per SoC: several
+# boards can share a SoC while differing in pinout and features, so their images
+# are not interchangeable.
 #
-# NOTE on release-plz: release-plz is designed for publishing Rust *crates* to
-# crates.io (version bumping, changelogs, cargo publish). Since ssh-stamp is a
-# no_std firmware project whose artifacts are flashable .bin/.elf images rather
-# than library crates, release-plz is not a good fit. Instead this workflow uses
-# a tag-driven approach with softprops/action-gh-release.
+# Triggered by pushing a version tag (e.g. v1.0.4).
+#
+# The same tag also publishes the workspace crates to crates.io, which is what
+# puts their API docs on docs.rs. All crates share `workspace.package.version`,
+# so bump that before tagging. Publishing uses crates.io trusted publishing
+# (OIDC), so no API token is stored in the repository.
+#
+# NOTE on release-plz: release-plz automates version bumps and changelogs
+# driven by commits. Releases here are cut by hand with a tag, and the main
+# artifacts are flashable .bin/.elf images, so a plain `cargo publish` step is
+# enough and release-plz is not used.
 #
 # SBOM tooling: anchore/sbom-action runs Syft on the source tree (Cargo.lock
 # + Cargo.toml) to produce an SPDX JSON SBOM covering all Rust dependencies.
-# The resulting sbom.spdx.json can be fed into bootlin/sbom-cve-check for
-# downstream CVE analysis, which this workflow runs automatically on every
-# release.
+# The resulting sbom.spdx.json is attached to the release for supply-chain
+# transparency.
+#
+# CVE tooling: cargo-audit checks Cargo.lock against the RustSec advisory
+# database. It is used in preference to SBOM-consuming scanners because those
+# match Rust crates poorly -- Grype, fed this exact SBOM, missed both
+# high-severity quick-xml advisories that cargo-audit catches. Note that
+# bootlin/sbom-cve-check cannot consume this SBOM at all: its spdx2 backend
+# only accepts Yocto-style SPDX2 trees, and its spdx3 backend needs true
+# SPDX 3.0, which Syft does not emit.
+#
+# `unmaintained` advisories are reported as warnings and do not fail the
+# release; only actual vulnerabilities do.
 
 name: Release
 
@@ -29,7 +48,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Tag name for the release (e.g. v0.3.0)'
+        description: 'Tag name for the release (e.g. v1.0.4)'
         required: true
 
 permissions:
@@ -55,39 +74,48 @@ jobs:
           upload-artifact: true
           upload-release-assets: false
 
+  prepare-matrix:
+    name: Prepare board matrix
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      boards: ${{ steps.targets.outputs.boards }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Cache
+        uses: mozilla-actions/sccache-action@v0.0.10
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly
+
+      # `BOARDS` in xtask/src/board.rs is the single source of truth: adding a
+      # board there is enough to release it, with no edit to this workflow.
+      - name: Derive board matrix
+        id: targets
+        run: |
+          boards="$(cargo xtask list --json | jq -c '.boards')"
+          echo "boards=$boards" >> "$GITHUB_OUTPUT"
+          echo "$boards" | jq .
+
   build-firmware:
-    name: Build ${{ matrix.target.soc }}
+    name: Build ${{ matrix.board.name }}
+    needs: [prepare-matrix]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
+      # Every board `cargo xtask list` reports, so this never drifts from
+      # BOARDS in xtask/src/board.rs. Assets are named per board rather than
+      # per SoC: a SoC can back several boards, whose pinouts and features
+      # differ, so the images are not interchangeable.
       matrix:
-        target:
-          - soc: esp32c6
-            toolchain: stable
-            triple: riscv32imac-unknown-none-elf
-            profile: release
-          - soc: esp32c2
-            toolchain: stable
-            triple: riscv32imc-unknown-none-elf
-            profile: release
-          - soc: esp32c3
-            toolchain: stable
-            triple: riscv32imc-unknown-none-elf
-            profile: release
-          - soc: esp32
-            toolchain: esp
-            triple: xtensa-esp32-none-elf
-            profile: release
-          - soc: esp32s2
-            toolchain: esp
-            triple: xtensa-esp32s2-none-elf
-            profile: esp32s2
-          - soc: esp32s3
-            toolchain: esp
-            triple: xtensa-esp32s3-none-elf
-            profile: release
+        board: ${{ fromJSON(needs.prepare-matrix.outputs.boards) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -96,22 +124,26 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.10
 
       - name: Setup Rust toolchain for RISC-V
-        if: ${{ !contains(fromJson('["esp32", "esp32s2", "esp32s3"]'), matrix.target.soc) }}
+        if: ${{ !matrix.board.xtensa }}
         uses: dtolnay/rust-toolchain@v1
         with:
-          target: ${{ matrix.target.triple }}
-          toolchain: stable
+          target: ${{ matrix.board.triple }}
+          toolchain: nightly
           components: rust-src
 
       - name: Setup Rust toolchain for Xtensa
-        if: ${{ contains(fromJson('["esp32", "esp32s2", "esp32s3"]'), matrix.target.soc) }}
+        if: ${{ matrix.board.xtensa }}
         uses: esp-rs/xtensa-toolchain@v1.7.0
+        # espup queries the GitHub API for toolchain releases; unauthenticated
+        # requests from shared runners hit the rate limit (403 Forbidden).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           ldproxy: false
           version: 1.95.0.0
 
       - name: Build firmware
-        run: cargo +${{ matrix.target.toolchain }} build-${{ matrix.target.soc }}
+        run: cargo xtask ${{ matrix.board.name }} build --release
 
       - name: Install espflash
         uses: taiki-e/install-action@v2
@@ -121,40 +153,99 @@ jobs:
       - name: Generate .bin image from ELF
         run: |
           mkdir -p release-assets
-          ELF_PATH="target/${{ matrix.target.triple }}/${{ matrix.target.profile }}/ssh-stamp-esp32"
-          espflash save-image --chip ${{ matrix.target.soc }} --partition-table ssh-stamp-esp32/partitions.csv "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.target.soc }}.bin"
-          cp "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.target.soc }}.elf"
+          ELF_PATH="target/boards/${{ matrix.board.name }}/${{ matrix.board.triple }}/release/ssh-stamp-esp32"
+          # Mirrors xtask's flash path: the partition table is passed only for
+          # boards that declare one, and is whatever board.rs declares it to be.
+          PARTITIONS="${{ matrix.board.partitions }}"
+          args=(--chip "${{ matrix.board.soc }}")
+          if [ -n "$PARTITIONS" ]; then
+            args+=(--partition-table "$PARTITIONS")
+          fi
+          espflash save-image "${args[@]}" "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.board.name }}.bin"
+          cp "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.board.name }}.elf"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: firmware-${{ matrix.target.soc }}
+          name: firmware-${{ matrix.board.name }}
           path: release-assets/
           retention-days: 1
 
   cve-check:
     name: CVE check
-    needs: [generate-sbom]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Download SBOM artifact
-        uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
         with:
-          name: sbom.spdx.json
+          tool: cargo-audit
 
-      - name: Install sbom-cve-check
-        run: pip install "sbom-cve-check[extra]"
-
-      - name: Run CVE analysis
-        run: sbom-cve-check --sbom-path sbom.spdx.json --export-type spdx --export-path cve-report.spdx.json
+      # Report first, gate last: cargo-audit writes a valid JSON report even
+      # when it finds advisories, so `|| true` lets the upload below run either
+      # way. Anything that breaks the scan itself still fails the gate step.
+      - name: Generate CVE report
+        run: cargo audit --json > cve-report.json || true
 
       - name: Upload CVE report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cve-report
-          path: cve-report.spdx.json
+          path: cve-report.json
+
+      # The gate. Also the only human-readable output: with --json above,
+      # cargo-audit writes nothing to stderr, so this is what shows which
+      # advisory failed the release.
+      - name: Check for advisories
+        run: cargo audit
+
+  # Publishes every crate not marked `publish = false`, in dependency order.
+  # crates.io rejects re-publishing an existing version, so a re-run for a tag
+  # that already went out fails here and leaves the GitHub Release alone.
+  # One-time setup per crate: publish it once by hand, then add this repo and
+  # workflow as a trusted publisher in the crate's crates.io settings.
+  publish-crates:
+    name: Publish crates
+    needs: [build-firmware, cve-check]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          target: riscv32imac-unknown-none-elf
+          toolchain: nightly
+
+      - name: Authenticate with crates.io
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      # The crates are verified from their tarballs outside the workspace, so
+      # .cargo/config.toml doesn't apply; its bare-metal rustflags are passed
+      # here. Keep in sync with the publish-check job in build.yml.
+      # ssh-stamp-board-codegen runs inside the BSP build scripts, so it is a
+      # host crate and cannot be verified for the firmware triple. It goes
+      # out first, on its own, so the BSP crates that build-depend on it
+      # resolve it from crates.io.
+      - name: Publish host crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish -p ssh-stamp-board-codegen
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          RUSTFLAGS: '-C force-frame-pointers --cfg getrandom_backend="extern_impl"'
+        run: cargo publish --workspace --exclude ssh-stamp-board-codegen --target riscv32imac-unknown-none-elf
 
   publish-release:
     name: Publish GitHub Release
@@ -174,19 +265,19 @@ jobs:
           fi
 
       - name: Download SBOM artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: sbom.spdx.json
           path: release-assets/
 
       - name: Download CVE report artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cve-report
           path: release-assets/
 
       - name: Download all firmware artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: firmware-*
           path: release-assets/
@@ -196,7 +287,7 @@ jobs:
         run: ls -la release-assets/
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.tag.outputs.name }}
           files: release-assets/*

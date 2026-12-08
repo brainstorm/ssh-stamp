@@ -1,4 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+# SPDX-FileCopyrightText: 2026 Marko Malenic <mmalenic1@gmail.com>
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -23,46 +24,83 @@ jobs:
       fail-fast: false
       # Just the target name plus which toolchain has to be installed before
       # xtask can run. Everything else (triple, profile, features, build-std)
-      # comes from xtask/targets.toml — see `cargo xtask list`.
+      # comes from xtask/src/board.rs, see `cargo xtask list`.
+      #
+      # `extra_features` applies the additional features for lints, only using
+      # one representative board to avoid re-compiling everything unnecessarily.
       matrix:
         target: [
-            # Chips without a BSP entry: library-only builds.
+            # Chips without a BSP entry, i.e. library-only builds.
             { name: "esp32c2", xtensa: false },
             { name: "esp32c3", xtensa: false },
             { name: "esp32", xtensa: true },
             { name: "esp32s3", xtensa: true },
-            # Boards: full firmware binaries.
+            # Boards, i.e. full firmware binaries.
             { name: "esp32c5-devkitc", xtensa: false },
-            { name: "esp32c6-devkitc", xtensa: false },
+            { name: "esp32c6-devkitc", xtensa: false, extra_features: "sftp-ota,mem-probe,bench-loopback,ipv6" },
             { name: "esp32c61-devkitc", xtensa: false },
-            { name: "esp32c6-generic", xtensa: false },
             { name: "esp32-s2-saola", xtensa: true },
-            { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true },
-            { name: "w6300-evb-pico2", xtensa: false },
+            { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack" },
         ]
     steps:
       - name: Cache
         uses: mozilla-actions/sccache-action@v0.0.10
       - name: Checkout code
         uses: actions/checkout@v6
-      # Everything upstream ships a prebuilt core for: the RISC-V ESP32s and
-      # the Arm RP2350. Xtensa is the exception and needs the esp-rs fork.
-      - name: Setup Rust toolchain for RISC-V and Arm
+      - name: Setup Rust toolchain for RISC-V
         if: ${{ !matrix.target.xtensa }}
         uses: dtolnay/rust-toolchain@v1
         with:
-          target: riscv32imc-unknown-none-elf,riscv32imac-unknown-none-elf,thumbv8m.main-none-eabihf
-          toolchain: stable
+          target: riscv32imc-unknown-none-elf,riscv32imac-unknown-none-elf
+          toolchain: nightly
           components: rust-src, clippy, rustfmt
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.target.xtensa }}
         uses: esp-rs/xtensa-toolchain@v1.7.0
+        # espup queries the GitHub API for toolchain releases; unauthenticated
+        # requests from shared runners hit the rate limit (403 Forbidden).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           ldproxy: false
           version: 1.96.0
 
       - name: Build
-        run: cargo xtask build ${{ matrix.target.name }}
+        run: cargo xtask ${{ matrix.target.name }} build --release
+      # Per-target so chip-gated code (`cfg(feature = "esp32")`, ...) is
+      # linted too, not just what the esp32c6-devkitc build compiles.
+      - name: Clippy
+        run: cargo xtask ${{ matrix.target.name }} clippy --release -- -D warnings
+      # Nothing can depend on a test crate, so the HIL crate is never part of the
+      # dependency graph, which is why linting it is run separately.
+      - name: Clippy HIL tests
+        run: cargo xtask ${{ matrix.target.name }} clippy --release -p ssh-stamp-esp32-hil --tests -- -D warnings
+      # Also apply clippy to all features for the boards, to make sure that
+      # everything gets linted.
+      - name: Clippy with extra features.
+        if: matrix.target.extra_features
+        run: cargo xtask ${{ matrix.target.name }} clippy --release --features ${{ matrix.target.extra_features }} -- -D warnings
+
+  # The RP2350 port is not wired into xtask yet (xtask/src/board.rs only
+  # knows the ESP32 family), so it is built with plain cargo for now.
+  rp2350:
+    name: Build w6300-evb-pico2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cache
+        uses: mozilla-actions/sccache-action@v0.0.10
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Rust toolchain for Cortex-M33
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          target: thumbv8m.main-none-eabihf
+          toolchain: nightly
+          components: rust-src, clippy
+      - name: Build
+        run: cargo build --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf
+      - name: Clippy
+        run: cargo clippy --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf -- -D warnings
 
   lint:
     name: Lints and format
@@ -70,17 +108,18 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
-      # Both triples: `xtask clippy` walks one board per platform.
-      - name: Setup Stable Rust Toolchain
+      - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          target: riscv32imac-unknown-none-elf,thumbv8m.main-none-eabihf
-          toolchain: stable
-          components: rust-src, clippy, rustfmt
-      - name: Clippy
-        run: cargo xtask clippy
+          toolchain: nightly
+          components: clippy, rustfmt
+      # Firmware clippy runs per target in the build matrix above. This
+      # lints every host crate instead, the default set already includes
+      # xtask and ssh-stamp-ota.
+      - name: Clippy host crates
+        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,ipv6,mem-probe -- -D warnings
       - name: Format
-        run: cargo xtask fmt --check
+        run: cargo fmt --all -- --check
 
   packer:
     name: OTA Packer
@@ -90,26 +129,57 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
-      - name: Setup Stable Rust Toolchain
+      - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: stable
+          toolchain: nightly
       - name: Build utility
-        run: cargo build --package ota --bin packer
+        run: cargo build --package ssh-stamp-ota --bin packer --features std
 
   docs:
     name: Documentation
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-      # Both triples: `xtask doc` renders one tree per platform.
-      - name: Setup Stable Rust Toolchain
+        uses: actions/checkout@v6
+      - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          target: riscv32imac-unknown-none-elf,thumbv8m.main-none-eabihf
-          toolchain: stable
+          target: riscv32imac-unknown-none-elf
+          toolchain: nightly
+      # The RP2350 crates are excluded: they do not build for the ESP triple.
       - name: Build all docs
-        run: cargo xtask doc
+        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude ssh-stamp-rp2350 --exclude ssh-stamp-rp2350-boards
       - name: Check doc warnings
-        run: cargo xtask doc 2>&1 | grep -iE "broken|warning.*link" || true
+        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude ssh-stamp-rp2350 --exclude ssh-stamp-rp2350-boards 2>&1 | grep -iE "broken|warning.*link" || true
+
+  # Packages every publishable crate and builds each one from its .crate
+  # tarball, as `cargo publish` will on release. The tarballs are built outside
+  # the workspace, so .cargo/config.toml doesn't apply and its bare-metal
+  # rustflags are passed here instead. Must stay in sync with the publish-crates
+  # job in release.yml.
+  publish-check:
+    name: Crates.io packaging
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Rust Toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          target: riscv32imac-unknown-none-elf
+          toolchain: nightly
+      # ssh-stamp-board-codegen is a host crate (it runs inside the BSP build
+      # scripts), so it is checked for the host, apart from the firmware
+      # crates. Until it is on crates.io, the crates that build-depend on it
+      # cannot resolve it in a separate dry run, so they sit this out.
+      - name: Dry-run publish (host crates)
+        run: cargo publish -p ssh-stamp-board-codegen --dry-run
+      - name: Dry-run publish
+        env:
+          RUSTFLAGS: '-C force-frame-pointers --cfg getrandom_backend="extern_impl"'
+        run: >-
+          cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
+          --exclude ssh-stamp-board-codegen
+          --exclude ssh-stamp-esp32-boards
+          --exclude ssh-stamp-esp32

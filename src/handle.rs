@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+// SPDX-FileCopyrightText: 2026 Marko Malenic <mmalenic1@gmail.com>
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,8 +7,8 @@
 //!
 //! Every incoming SSH event is dispatched here by the connection loop in
 //! [`serve`](crate::serve). The main entry point is [`session_env`], which
-//! routes environment variable requests to handlers like [`pubkey_env`] and
-//! [`wifi_ssid_env`].
+//! routes environment variable requests to handlers like [`pubkey_env`],
+//! [`wifi_ap_ssid_env`] and [`wifi_sta_ssid_env`].
 //!
 //! First-boot provisioning also flows through here: when `first_login` is true,
 //! the device accepts any SSH connection (empty password) and allows the
@@ -18,7 +19,7 @@ use log::{debug, info, warn};
 
 use crate::config::SSHStampConfig;
 use crate::platform::PlatformServices;
-use crate::serial::{BufferedSerial, serial_bridge};
+use crate::serial::{BufferedSerial, CtrlD, serial_bridge};
 
 #[cfg(feature = "can")]
 use crate::can::can_bridge;
@@ -146,11 +147,45 @@ pub mod env_parser {
             .ok()
             .map(|band| band as u8)
     }
+
+    // Slowest and fastest baud rates accepted for the bridge. The ceiling is
+    // what the UART peripherals themselves top out at.
+    const UART_BAUD_MIN: u32 = 300;
+    const UART_BAUD_MAX: u32 = 5_000_000;
+
+    /// Parses a UART baud rate, accepting 300 to 5000000 baud.
+    #[must_use]
+    pub fn parse_uart_baud(value: &str) -> Option<u32> {
+        let baud: u32 = value.trim().parse().ok()?;
+        (UART_BAUD_MIN..=UART_BAUD_MAX)
+            .contains(&baud)
+            .then_some(baud)
+    }
+
+    /// Parses the UART data bits per frame, accepting 5 to 8.
+    #[must_use]
+    pub fn parse_uart_data_bits(value: &str) -> Option<u8> {
+        let bits: u8 = value.trim().parse().ok()?;
+        (5..=8).contains(&bits).then_some(bits)
+    }
+
+    /// Parses the UART parity setting, accepting `none`, `even` or `odd`.
+    #[must_use]
+    pub fn parse_uart_parity(value: &str) -> Option<ssh_stamp_hal::Parity> {
+        ssh_stamp_hal::Parity::from_str(value.trim()).ok()
+    }
+
+    /// Parses the UART stop bits per frame, accepting 1 or 2.
+    #[must_use]
+    pub fn parse_uart_stop_bits(value: &str) -> Option<u8> {
+        let bits: u8 = value.trim().parse().ok()?;
+        matches!(bits, 1 | 2).then_some(bits)
+    }
 }
 
 #[derive(Debug)]
 pub enum SessionType {
-    Bridge(ChanHandle),
+    Bridge(ChanHandle, CtrlD),
     #[cfg(feature = "sftp-ota")]
     Sftp(ChanHandle),
 }
@@ -160,6 +195,10 @@ pub struct EventContext<'a> {
     pub auth_checked: &'a mut bool,
     pub config_changed: &'a mut bool,
     pub needs_reset: &'a mut bool,
+    /// The client asked for a PTY, i.e. this is an interactive terminal.
+    pub pty: &'a mut bool,
+    /// The client sent `SSH_STAMP_TRANSPARENT=1`: forward Ctrl-D too.
+    pub transparent: &'a mut bool,
     /// Hands accepted `can` subsystem channels to the CAN bridge, which
     /// runs concurrently with the shell (UART) session.
     #[cfg(feature = "can")]
@@ -248,6 +287,10 @@ pub fn session_subsystem(
 
 /// Handles SSH session shell requests.
 ///
+/// Returns `true` when a saved configuration change needs a reboot. The
+/// shell is not opened then: the caller ends the session, closing the TCP
+/// connection so the client sees it end, and reboots afterwards.
+///
 /// # Errors
 ///
 /// Returns an error if SSH protocol operations fail.
@@ -257,7 +300,7 @@ pub async fn session_shell<P: PlatformServices>(
     config: &SunsetMutex<SSHStampConfig>,
     chan_pipe: &Channel<NoopRawMutex, SessionType, 1>,
     platform: &P,
-) -> Result<(), sunset::Error> {
+) -> Result<bool, sunset::Error> {
     if let ServEvent::SessionShell(a) = ev {
         debug!("ServEvent::SessionShell");
 
@@ -274,8 +317,8 @@ pub async fn session_shell<P: PlatformServices>(
                     .map_err(|_| sunset::error::BadUsage.build())?;
                 drop(config_guard);
                 if *ctx.needs_reset {
-                    info!("Configuration saved. Rebooting to apply WiFi changes...");
-                    platform.reset();
+                    info!("Configuration saved, ending the session to reboot");
+                    return Ok(true);
                 }
             }
             debug_assert_eq!(ch.num(), a.channel());
@@ -283,7 +326,14 @@ pub async fn session_shell<P: PlatformServices>(
             debug!("We got shell");
             platform.activate_uart();
             debug!("Connection loop: UART activated");
-            match chan_pipe.try_send(SessionType::Bridge(ch)) {
+            // Ctrl-D ends an interactive session, as at a shell prompt.
+            // Without a PTY the stream may be binary, where 0x04 is data.
+            let ctrl_d = if *ctx.pty && !*ctx.transparent {
+                CtrlD::Exit
+            } else {
+                CtrlD::Forward
+            };
+            match chan_pipe.try_send(SessionType::Bridge(ch, ctrl_d)) {
                 Ok(()) => *ctx.auth_checked = false,
                 Err(e) => log::error!("Could not send the channel: {e:?}"),
             }
@@ -291,7 +341,7 @@ pub async fn session_shell<P: PlatformServices>(
             a.fail()?;
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Handles the first authentication request.
@@ -365,24 +415,25 @@ pub async fn pubkey_auth(
         let config_guard = config.lock().await;
         let client_pubkey = a.pubkey()?;
 
-        match client_pubkey {
-            PubKey::Ed25519(presented) => {
-                let matched = config_guard
-                    .pubkeys
-                    .iter()
-                    .any(|slot| slot.as_ref().is_some_and(|stored| *stored == presented));
+        let matched = match &client_pubkey {
+            PubKey::Ed25519(presented) => config_guard
+                .pubkeys
+                .iter()
+                .any(|slot| slot.as_ref().is_some_and(|stored| stored == presented)),
+            PubKey::Unknown(_) => false,
+        };
 
-                if matched {
-                    *ctx.auth_checked = true;
-                    a.allow()?;
-                } else {
-                    debug!("No matching pubkey slot found");
-                    a.reject()?;
-                }
-            }
-            PubKey::Unknown(_) => {
-                a.reject()?;
-            }
+        match client_pubkey.fingerprint() {
+            Ok(fingerprint) if matched => info!("Accepted pubkey {fingerprint}"),
+            Ok(fingerprint) => warn!("Rejected pubkey {fingerprint}: not enrolled in any slot"),
+            Err(err) => warn!("Rejected pubkey: {err:?}"),
+        }
+
+        if matched {
+            *ctx.auth_checked = true;
+            a.allow()?;
+        } else {
+            a.reject()?;
         }
     }
     Ok(())
@@ -425,7 +476,8 @@ pub async fn session_env(
     if let ServEvent::SessionEnv(a) = ev {
         debug!("Got ENV request");
         debug!("ENV name: {}", a.name()?);
-        debug!("ENV value: {}", a.value()?);
+        // Don't log the value: SSH_STAMP_WIFI_AP_PSK / SSH_STAMP_WIFI_STA_PW
+        // and friends carry secrets straight to the serial/RTT log sink.
 
         match a.name()? {
             "LANG" => {
@@ -455,6 +507,21 @@ pub async fn session_env(
             "SSH_STAMP_WIFI_MAC_RANDOM" => {
                 wifi_mac_random_env(a, config, ctx).await?;
             }
+            "SSH_STAMP_UART_BAUD" => {
+                uart_env(UartParam::Baud, a, config, ctx).await?;
+            }
+            "SSH_STAMP_UART_DATA_BITS" => {
+                uart_env(UartParam::DataBits, a, config, ctx).await?;
+            }
+            "SSH_STAMP_UART_PARITY" => {
+                uart_env(UartParam::Parity, a, config, ctx).await?;
+            }
+            "SSH_STAMP_UART_STOP_BITS" => {
+                uart_env(UartParam::StopBits, a, config, ctx).await?;
+            }
+            "SSH_STAMP_TRANSPARENT" => {
+                transparent_env(a, ctx)?;
+            }
             _ => {
                 debug!("Ignoring unknown environment variable: {}", a.name()?);
                 a.succeed()?;
@@ -462,6 +529,29 @@ pub async fn session_env(
         }
     }
     Ok(())
+}
+
+/// Handles `SSH_STAMP_TRANSPARENT`, which makes this session forward
+/// Ctrl-D to the target instead of ending the session on it.
+///
+/// Per session and never stored, so it needs no authentication.
+///
+/// # Errors
+///
+/// Returns an error if SSH protocol operations fail.
+pub fn transparent_env(
+    a: sunset::event::ServEnvironmentRequest<'_, '_>,
+    ctx: &mut EventContext<'_>,
+) -> Result<(), sunset::Error> {
+    *ctx.transparent = match a.value()? {
+        "1" | "true" | "yes" | "on" => true,
+        "0" | "false" | "no" | "off" => false,
+        _ => {
+            warn!("SSH_STAMP_TRANSPARENT must be 1 or 0");
+            return a.fail();
+        }
+    };
+    a.succeed()
 }
 
 /// Handles `SSH_STAMP_PUBKEY` environment variable requests.
@@ -700,6 +790,81 @@ pub async fn wifi_mac_random_env(
     Ok(())
 }
 
+/// A UART line parameter, one per `SSH_STAMP_UART_*` environment variable.
+#[derive(Clone, Copy, Debug)]
+pub enum UartParam {
+    Baud,
+    DataBits,
+    Parity,
+    StopBits,
+}
+
+impl UartParam {
+    /// The environment variable this parameter is set from.
+    const fn env_name(self) -> &'static str {
+        match self {
+            Self::Baud => "SSH_STAMP_UART_BAUD",
+            Self::DataBits => "SSH_STAMP_UART_DATA_BITS",
+            Self::Parity => "SSH_STAMP_UART_PARITY",
+            Self::StopBits => "SSH_STAMP_UART_STOP_BITS",
+        }
+    }
+
+    /// The values this parameter accepts, for the rejection log line.
+    const fn accepted(self) -> &'static str {
+        match self {
+            Self::Baud => "300-5000000",
+            Self::DataBits => "5-8",
+            Self::Parity => "none, even or odd",
+            Self::StopBits => "1 or 2",
+        }
+    }
+}
+
+/// Handles the `SSH_STAMP_UART_*` environment variable requests.
+///
+/// The bridge configures its UART once at boot, so a change is persisted and
+/// applied after the reset triggered on the next shell request, like the
+/// `WiFi` settings.
+///
+/// # Errors
+/// Returns an error if SSH protocol operations fail.
+pub async fn uart_env(
+    param: UartParam,
+    a: sunset::event::ServEnvironmentRequest<'_, '_>,
+    config: &SunsetMutex<SSHStampConfig>,
+    ctx: &mut EventContext<'_>,
+) -> Result<(), sunset::Error> {
+    let mut config_guard = config.lock().await;
+    if !(*ctx.auth_checked || config_guard.first_login) {
+        warn!(
+            "{} env received but not authenticated; rejecting",
+            param.env_name()
+        );
+        return a.fail();
+    }
+
+    let value = a.value()?;
+    let uart = &mut config_guard.uart_params;
+    let applied = match param {
+        UartParam::Baud => env_parser::parse_uart_baud(value).map(|v| uart.baud = v),
+        UartParam::DataBits => env_parser::parse_uart_data_bits(value).map(|v| uart.data_bits = v),
+        UartParam::Parity => env_parser::parse_uart_parity(value).map(|v| uart.parity = v),
+        UartParam::StopBits => env_parser::parse_uart_stop_bits(value).map(|v| uart.stop_bits = v),
+    };
+
+    if applied.is_some() {
+        debug!("Set UART {param:?} from ENV: {uart:?}");
+        a.succeed()?;
+        *ctx.config_changed = true;
+        *ctx.needs_reset = true;
+    } else {
+        warn!("{} must be {}", param.env_name(), param.accepted());
+        a.fail()?;
+    }
+    Ok(())
+}
+
 /// Handles SSH PTY requests.
 ///
 /// # Errors
@@ -716,6 +881,7 @@ pub async fn session_pty(
         if *ctx.auth_checked || first_login {
             debug!("ServEvent::SessionPty: Session granted");
             a.succeed()?;
+            *ctx.pty = true;
         } else {
             debug!("ServEvent::SessionPty: No auth not session");
             a.fail()?;
@@ -777,19 +943,19 @@ where
         let session_type = chan_pipe.receive().await;
         debug!("Checking bridge session type");
         match session_type {
-            SessionType::Bridge(ch) => {
+            SessionType::Bridge(ch, ctrl_d) => {
                 info!("Handling bridge session");
                 let chan_io: ChanInOut<'_> = ssh_server.stdio(ch).await?;
                 let (stdin, stdout) = chan_io.split();
                 info!("Starting bridge");
-                serial_bridge(stdin, stdout, uart_buff).await?;
+                serial_bridge(stdin, stdout, uart_buff, ctrl_d).await?;
             }
             #[cfg(feature = "sftp-ota")]
             SessionType::Sftp(ch) => {
                 debug!("Handling SFTP session");
                 let stdio = ssh_server.stdio(ch).await?;
                 let ota_writer = platform.ota_writer();
-                ota::run_ota_server::<P::OtaWriter>(stdio, ota_writer).await?;
+                ssh_stamp_ota::run_ota_server::<P::OtaWriter>(stdio, ota_writer).await?;
             }
         }
         Ok(())

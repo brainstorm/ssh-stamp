@@ -28,6 +28,8 @@ pub struct Board<E> {
     pub feature: String,
     /// Optional documentation URL for the PCB.
     pub url: Option<String>,
+    /// MCU the board carries, from the `[build]` table `cargo xtask` owns.
+    pub chip: Option<String>,
     pub uart_rx: u8,
     pub uart_tx: u8,
     /// Target-specific extension.
@@ -39,6 +41,14 @@ pub struct Board<E> {
 struct Common {
     url: Option<String>,
     pins: CommonPins,
+    build: Option<BuildSection>,
+}
+
+/// The `[build]` section belongs to `cargo xtask`; the catalog reads the
+/// chip name out of it so the table can say which MCU each board carries.
+#[derive(Debug, Deserialize)]
+struct BuildSection {
+    chip: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -96,6 +106,7 @@ fn parse_board<E: DeserializeOwned>(path: &Path) -> Result<Board<E>> {
         feature: naming::feature_name(&stem),
         name: stem,
         url: common.url,
+        chip: common.build.and_then(|b| b.chip),
         uart_rx: common.pins.uart_rx,
         uart_tx: common.pins.uart_tx,
         ext,

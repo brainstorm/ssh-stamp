@@ -8,7 +8,7 @@
 //! keeps its board definitions in `boards/*.toml` and turns them into Rust
 //! at build time. That machinery — discovering the files, checking them
 //! against the selected cargo features, and emitting board structs, the
-//! rustdoc catalog and the `macro_rules!` accessors — is identical across
+//! Markdown board catalog and the `macro_rules!` accessors — is identical across
 //! targets and lives here. A BSP build script supplies only what actually
 //! differs between MCU families:
 //!
@@ -21,7 +21,9 @@
 //!
 //! ```no_run
 //! # use serde::Deserialize;
-//! # use board_codegen::{Board, Result, Target, emit, load_boards, validate, write_generated};
+//! # use board_codegen::{
+//! #     Board, Result, Target, emit, load_boards, validate, write_catalog, write_generated,
+//! # };
 //! // Extra tables this target adds to its board files.
 //! #[derive(Deserialize)]
 //! struct MyTarget {
@@ -42,10 +44,11 @@
 //!     emit::header(&mut out);
 //!     emit::board_trait(&mut out);
 //!     emit::structs(&mut out, &boards)?;
-//!     emit::catalog(&mut out, &boards, &[])?;
 //!     emit::uart_pins(&mut out, &TARGET, &boards);
 //!     emit::select_board(&mut out, &boards);
-//!     write_generated(&out)
+//!     write_generated(&out)?;
+//!
+//!     write_catalog(&emit::catalog(&boards, &[], "")?)
 //! }
 //! ```
 //!
@@ -68,7 +71,7 @@ use serde::de::DeserializeOwned;
 pub use error::{BuildError, Result};
 pub use load::{Board, load_boards_from};
 pub use naming::{feature_name, to_pascal_case};
-pub use render::{feature_list, or_dash, render};
+pub use render::{feature_list, or_x, render};
 
 /// Everything the codegen needs to know about one MCU family.
 pub struct Target<'a> {
@@ -108,5 +111,19 @@ pub fn load_boards<E: DeserializeOwned>() -> Result<Vec<Board<E>>> {
 pub fn write_generated(code: &str) -> Result<()> {
     let out_dir = std::env::var_os("OUT_DIR").ok_or("OUT_DIR not set by cargo")?;
     fs::write(Path::new(&out_dir).join("boards_gen.rs"), code)?;
+    Ok(())
+}
+
+/// Write the board catalog page to `$OUT_DIR/board_catalog.md`.
+///
+/// The BSP crate's `src/lib.rs` includes it into its front page with
+/// `#![doc = include_str!(concat!(env!("OUT_DIR"), "/board_catalog.md"))]`.
+///
+/// # Errors
+///
+/// Returns an error if `OUT_DIR` is unset or the file cannot be written.
+pub fn write_catalog(markdown: &str) -> Result<()> {
+    let out_dir = std::env::var_os("OUT_DIR").ok_or("OUT_DIR not set by cargo")?;
+    fs::write(Path::new(&out_dir).join("board_catalog.md"), markdown)?;
     Ok(())
 }

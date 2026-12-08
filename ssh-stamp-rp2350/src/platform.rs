@@ -4,6 +4,8 @@
 
 //! RP2350 implementation of [`PlatformServices`].
 
+use core::future::{Future, ready};
+
 use ssh_stamp::config::SSHStampConfig;
 use ssh_stamp::platform::PlatformServices;
 use ssh_stamp::store;
@@ -51,6 +53,14 @@ impl PlatformServices for Rp2350Platform {
     fn activate_uart(&self) {
         UART_SIGNAL.signal(1);
     }
+
+    /// The USB CDC logger is this port's only console and has no raw
+    /// channel, so the text goes out as a `log` record and carries the
+    /// logger's level prefix. Nothing reaches this on a wired port yet: the
+    /// only caller is the `WiFi` provisioning path.
+    fn console_print(&self, text: core::fmt::Arguments<'_>) {
+        log::info!("{text}");
+    }
 }
 
 /// OTA is not implemented on this port.
@@ -72,20 +82,24 @@ impl PlatformServices for Rp2350Platform {
 pub struct Rp2350OtaWriter;
 
 impl OtaActions for Rp2350OtaWriter {
-    async fn try_validating_current_ota_partition() -> Result<(), HalError> {
-        Err(HalError::Flash(FlashError::InternalError))
+    fn try_validating_current_ota_partition() -> impl Future<Output = Result<(), HalError>> {
+        ready(Err(HalError::Flash(FlashError::InternalError)))
     }
 
-    async fn get_ota_partition_size() -> Result<u32, HalError> {
-        Err(HalError::Flash(FlashError::InternalError))
+    fn get_ota_partition_size() -> impl Future<Output = Result<u32, HalError>> {
+        ready(Err(HalError::Flash(FlashError::InternalError)))
     }
 
-    async fn write_ota_data(&self, _offset: u32, _data: &[u8]) -> Result<(), HalError> {
-        Err(HalError::Flash(FlashError::InternalError))
+    fn write_ota_data(
+        &self,
+        _offset: u32,
+        _data: &[u8],
+    ) -> impl Future<Output = Result<(), HalError>> {
+        ready(Err(HalError::Flash(FlashError::InternalError)))
     }
 
-    async fn finalize_ota_update(&mut self) -> Result<(), HalError> {
-        Err(HalError::Flash(FlashError::InternalError))
+    fn finalize_ota_update(&mut self) -> impl Future<Output = Result<(), HalError>> {
+        ready(Err(HalError::Flash(FlashError::InternalError)))
     }
 
     fn reset_device(&self) -> ! {

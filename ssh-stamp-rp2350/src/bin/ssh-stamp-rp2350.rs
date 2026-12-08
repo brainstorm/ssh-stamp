@@ -29,7 +29,6 @@ use embassy_rp::usb::{Driver as UsbDriver, InterruptHandler as UsbInterruptHandl
 use embassy_rp::{dma, trng};
 use embassy_time::{Delay, Timer};
 use embassy_usb_logger::ReceiverHandler as _;
-use embedded_alloc::LlffHeap as Heap;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use log::{debug, error, info};
 use ssh_stamp::config::{SSHStampConfig, UartPins};
@@ -40,15 +39,25 @@ use ssh_stamp_rp2350::{
     BufferedUart, Rp2350Platform, UART_BUF, W6300Ethernet, flash, net, rng, uart_task,
 };
 use ssh_stamp_rp2350_boards::Board;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 use sunset_async::SunsetMutex;
 
 /// sunset, ed25519-dalek and the executor all pull in `alloc`.
+///
+/// `linked_list_allocator` rather than `embedded-alloc`'s `LlffHeap` (the
+/// same first-fit allocator behind a critical section): only this one can be
+/// handed its memory without `unsafe`, through
+/// [`init_from_slice`](linked_list_allocator::Heap::init_from_slice), and the
+/// workspace forbids `unsafe_code`. Its lock is a spinlock, which is fine
+/// while nothing allocates from an interrupt handler — none of the handlers
+/// bound in [`Irqs`] do.
 #[global_allocator]
-static HEAP: Heap = Heap::empty();
+static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
 const HEAP_SIZE: usize = 64 * 1024;
-static mut HEAP_MEM: [core::mem::MaybeUninit<u8>; HEAP_SIZE] =
-    [core::mem::MaybeUninit::uninit(); HEAP_SIZE];
+/// Handed to [`HEAP`] once at boot; `ConstStaticCell` so the 64 KiB never
+/// passes through the stack.
+static HEAP_MEM: ConstStaticCell<[core::mem::MaybeUninit<u8>; HEAP_SIZE]> =
+    ConstStaticCell::new([core::mem::MaybeUninit::uninit(); HEAP_SIZE]);
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioInterruptHandler<PIO0>;
@@ -117,13 +126,9 @@ async fn logger_task(driver: UsbDriver<'static, USB>) {
 async fn main(spawner: Spawner) -> ! {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
 
-    {
-        // SAFETY: called exactly once, before any allocation.
-        #[allow(unsafe_code)]
-        unsafe {
-            HEAP.init(core::ptr::addr_of_mut!(HEAP_MEM) as usize, HEAP_SIZE);
-        }
-    }
+    // Before any allocation. `take` panics if called twice, so the heap
+    // memory cannot be handed out a second time.
+    HEAP.lock().init_from_slice(HEAP_MEM.take());
 
     spawner.spawn(logger_task(UsbDriver::new(p.USB, Irqs)).expect("logger task spawn failed"));
     // Give the host a moment to enumerate the CDC port, otherwise the
@@ -266,31 +271,28 @@ async fn main(spawner: Spawner) -> ! {
     platform.reset();
 }
 
-/// `getrandom` custom backend.
+/// The `getrandom` backend.
 ///
-/// getrandom 0.4 picks its entropy backend by cfg rather than by cargo
-/// feature: this target is built with `--cfg getrandom_backend="custom"`
-/// (see `.cargo/config.toml`), which makes getrandom link this symbol. It
-/// must be defined exactly once in the whole program, so it lives in the
-/// binary — as getrandom's own docs recommend — and forwards to the pool
-/// that [`entropy_task`] keeps filled from the TRNG.
+/// getrandom picks its entropy backend by cfg rather than by cargo feature:
+/// this target is built with `--cfg getrandom_backend="extern_impl"` (see
+/// `.cargo/config.toml`), the same safe backend the ESP32 port uses, which
+/// links this function. It must be defined exactly once in the whole
+/// program, so it lives in the binary and forwards to the pool that
+/// [`entropy_task`] keeps filled from the TRNG.
 ///
 /// This is what feeds the SSH host key, so it must be a real entropy
 /// source, never a stub.
-#[unsafe(no_mangle)]
-#[allow(unsafe_code)]
-unsafe extern "Rust" fn __getrandom_v03_custom(
-    dest: *mut u8,
-    len: usize,
-) -> Result<(), getrandom::Error> {
-    // SAFETY: getrandom guarantees `dest` is valid for writes of `len`
-    // bytes. The buffer may be uninitialised, so it is zeroed before a
-    // slice is formed over it, as getrandom's documentation prescribes.
-    let buf = unsafe {
-        core::ptr::write_bytes(dest, 0, len);
-        core::slice::from_raw_parts_mut(dest, len)
-    };
-    ssh_stamp_rp2350::rng_fill_bytes(buf)
+#[getrandom::implementation::fill_uninit]
+fn fill_uninit(dest: &mut [core::mem::MaybeUninit<u8>]) -> Result<(), getrandom::Error> {
+    // The pool fills initialised bytes, so go through a block that is wiped
+    // on drop rather than leaving key material on the stack.
+    let mut block = zeroize::Zeroizing::new([0u8; 64]);
+    for chunk in dest.chunks_mut(block.len()) {
+        let random = &mut block[..chunk.len()];
+        ssh_stamp_rp2350::rng_fill_bytes(random)?;
+        chunk.write_copy_of_slice(random);
+    }
+    Ok(())
 }
 
 /// Mint a locally-administered MAC.

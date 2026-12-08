@@ -4,18 +4,21 @@
 
 [package]
 name = "ssh-stamp-rp2350-boards"
-version = "0.1.0"
-edition = "2024"
 authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
 description = "Board Support Package — per-PCB pin mappings for ssh-stamp-rp2350"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/brainstorm/ssh-stamp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Published together with ssh-stamp-rp2350, which is not published yet.
+publish = false
 
 [features]
 board-w6300-evb-pico2 = []
 
 [build-dependencies]
-ssh-stamp-board-codegen = { path = "../ssh-stamp-board-codegen" }
+ssh-stamp-board-codegen = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 
 [lints]

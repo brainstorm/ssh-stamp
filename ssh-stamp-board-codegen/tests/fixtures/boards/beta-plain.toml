@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Fixture: no url, no extension section — exercises the "—" and
+# Fixture: no url, no chip, no extension section — exercises the `x` and
 # compile_error! paths.
 
 [pins]

@@ -1,18 +1,33 @@
 # SPDX-FileCopyrightText: 2025 Roman Valls, 2025
+# SPDX-FileCopyrightText: 2026 Marko Malenic <mmalenic1@gmail.com>
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 [package]
 name = "ssh-stamp"
-version = "0.3.0"
+description = "SSH to UART bridge firmware core for microcontrollers"
+documentation = "https://docs.rs/ssh-stamp"
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+# Keep the published crate to the library sources; everything else in the repo
+# root (docs/, test/, .cargo/, editor config) is not needed to build it.
+include = ["/src/**", "/build.rs", "/Cargo.toml", "/README.md", "/LICENSE", "/LICENSES/*"]
 authors = [
     "Julio Beltran Ortega <jubeormk1@gmail.com>",
     "Anthony Tambasco <anthony.tambasco@fastmail.com>",
     "Roman Valls Guimera <brainstorm@nopcode.org>",
     "Marko Malenic <mmalenic1@gmail.com>",
 ]
-edition = "2024"
-license = "GPL-3.0-or-later"
+
+[package.metadata.docs.rs]
+features = ["sftp-ota", "can", "ipv6"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [lib]
 
@@ -21,17 +36,35 @@ members = [
     # Host-side build tooling shared by the BSP build scripts.
     "ssh-stamp-board-codegen",
     "ssh-stamp-hal",
-    "ssh-stamp-esp32",
-    "ssh-stamp-esp32-boards",
+    "boards/ssh-stamp-esp/ssh-stamp-esp32",
+    "boards/ssh-stamp-esp/ssh-stamp-esp32-boards",
+    "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy",
+    "boards/ssh-stamp-esp/ssh-stamp-esp32-hil",
     "ssh-stamp-rp2350",
     "ssh-stamp-rp2350-boards",
-    "ota",
+    "ssh-stamp-ota",
     "xtask",
 ]
 # Third-party code we only carry a patch against. Excluded so `cargo fmt
 # --all` and the workspace lints leave it alone: it has to stay diffable
 # against the upstream release it came from.
 exclude = ["vendor/embassy-net-wiznet"]
+# What a `cargo test` / `build` / `check` at the root operates on. Any crates
+# that are buildable on the host are here. The firmware crates are left out
+# and must be run using the `cargo xtask <target> <cargo command>` syntax.
+default-members = [".", "ssh-stamp-board-codegen", "ssh-stamp-ota", "xtask"]
+
+[workspace.package]
+version = "1.0.4"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/brainstorm/ssh-stamp"
+homepage = "https://github.com/brainstorm/ssh-stamp"
+keywords = ["ssh", "embedded", "esp32", "uart", "no-std"]
+categories = ["embedded", "no-std", "network-programming"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 mem_forget = "warn"
@@ -44,6 +77,16 @@ default_trait_access = { level = "allow", priority = 1 }
 workspace = true
 
 [workspace.dependencies]
+# Workspace crates. Path dependencies need a version to be publishable; keep
+# these in step with `workspace.package.version`.
+ssh-stamp = { path = ".", version = "1.0.4", default-features = false }
+ssh-stamp-hal = { path = "ssh-stamp-hal", version = "1.0.4" }
+ssh-stamp-board-codegen = { path = "ssh-stamp-board-codegen", version = "1.0.4" }
+ssh-stamp-esp32 = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32", version = "1.0.4", default-features = false }
+ssh-stamp-esp32-boards = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32-boards", version = "1.0.4" }
+ssh-stamp-esp32-entropy = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy", version = "1.0.4", default-features = false }
+ssh-stamp-ota = { path = "ssh-stamp-ota", version = "1.0.4" }
+
 # Async runtime
 embassy-sync = "0.8"
 embassy-executor = { version = "0.10" }
@@ -54,12 +97,15 @@ embassy-futures = "0.1.2"
 heapless = "0.9"
 
 # ESP32
-esp-hal = { version = "1.1", features = ["unstable", "log-04"] }
+esp-hal = { version = "1.2", features = ["unstable", "log-04"] }
+# Build-time configuration.
+esp-config = { version = "0.8", default-features = false }
 
 # SSH protocol
 sunset = { version = "0.6.0", default-features = false, features = [
     "openssh-key",
     "embedded-io",
+    "mlkem",
 ] }
 sunset-async = { version = "0.6.0", default-features = false, features = [
     "multi-thread",
@@ -68,7 +114,11 @@ sunset-sshwire-derive = { version = "0.3.0", default-features = false }
 sunset-sftp = { version = "0.2.0", default-features = false }
 
 # Crypto
-sha2 = { version = "0.10", default-features = false }
+# The compact backend has a small speed impact, but is significantly smaller so it's a
+# worthwhile change.
+sha2 = { version = "0.10", default-features = false, features = [
+    "force-soft-compact",
+] }
 rustc-hash = { version = "2.1", default-features = false }
 bcrypt = { version = "0.17", default-features = false }
 subtle = { version = "2", default-features = false }
@@ -81,8 +131,6 @@ digest = { version = "0.10", default-features = false, features = [
 # Storage
 embedded-storage = "0.3.1"
 embedded-storage-async = "0.4"
-esp-storage = { version = "0.8" }
-esp-bootloader-esp-idf = { version = "0.4.0" }
 
 # Networking
 edge-dhcp = "0.7"
@@ -105,19 +153,19 @@ static_cell = { version = "2.1" }
 portable-atomic = "1"
 snafu = { version = "0.8", default-features = false }
 pastey = "0.1"
-pretty-hex = { version = "0.4", default-features = false }
 embedded-io-async = "0.7"
 embassy-embedded-hal = "0.6"
 embedded-can = "0.4"
 
 [dependencies]
-ota = { path = "ota" }
-ssh-stamp-hal = { path = "ssh-stamp-hal" }
+ssh-stamp-ota = { workspace = true }
+ssh-stamp-hal = { workspace = true }
 
 sha2 = { workspace = true }
 rustc-hash = { workspace = true }
 
 cfg-if = "1"
+esp-config = { workspace = true }
 ed25519-dalek = { version = "3", default-features = false }
 embassy-executor = { workspace = true }
 embassy-net = { workspace = true }
@@ -145,7 +193,12 @@ embedded-storage-async = { workspace = true }
 portable-atomic = { workspace = true }
 snafu = { workspace = true }
 pastey = { workspace = true }
-pretty-hex = { workspace = true }
+
+[dev-dependencies]
+embedded-storage-inmemory = "0.1"
+
+[build-dependencies]
+esp-config = { version = "0.8", features = ["build"] }
 
 [profile.dev]
 opt-level = 0
@@ -158,12 +211,9 @@ debug = 2
 debug-assertions = true
 incremental = false
 lto = 'fat'
-opt-level = 3
-overflow-checks = true
-
-[profile.esp32s2]
-inherits = "release"
 opt-level = "s"
+overflow-checks = true
+panic = "abort"
 
 [profile.dev.package.esp-storage]
 opt-level = "s"
@@ -172,13 +222,17 @@ opt-level = "s"
 opt-level = "s"
 
 [features]
-ipv6 = []
+default = []
+
+# Enables IPv6 addressing.
+ipv6 = ["embassy-net/proto-ipv6"]
 
 # Enables the SFTP OTA Subsystem. Use packer to pack a binary and PUT it over sftp
-sftp-ota = []
+sftp-ota = ["ssh-stamp-ota/sftp"]
 
 # Enables CAN bus tunnelling over SSH via the "can" subsystem
 can = ["dep:embedded-can"]
+mem-probe = []
 
 # Hardened embassy-net-wiznet 0.3.0, vendored under vendor/ (see the README
 # there for the delta and how to retire it).

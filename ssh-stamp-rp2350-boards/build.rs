@@ -5,7 +5,7 @@
 //! Build script for ssh-stamp-rp2350-boards.
 //!
 //! Same contract as `ssh-stamp-esp32-boards`: read `boards/*.toml` and
-//! generate `OUT_DIR/boards_gen.rs`. Everything that is not RP2350-specific
+//! generate `OUT_DIR/boards_gen.rs` and `OUT_DIR/board_catalog.md`. Everything that is not RP2350-specific
 //! lives in `ssh-stamp-board-codegen`; this file declares only the pin
 //! spelling, the `[ethernet]` table and the `take_ethernet_pins!` macro.
 //!
@@ -13,7 +13,9 @@
 //! feature in `Cargo.toml`. No `.rs` file, no macro editing.
 
 use board_codegen::emit::{Column, MacroShell, PinField::Pin, Pins};
-use board_codegen::{Board, Result, Target, emit, load_boards, validate, write_generated};
+use board_codegen::{
+    Board, Result, Target, emit, load_boards, validate, write_catalog, write_generated,
+};
 use serde::Deserialize;
 
 /// Unlike the ESP32 BSP, the pin macros expand to the *concrete*
@@ -35,12 +37,12 @@ fn main() -> Result<()> {
     emit::header(&mut out);
     emit::board_trait(&mut out);
     emit::structs(&mut out, &boards)?;
-    emit::catalog(&mut out, &boards, &CATALOG_COLUMNS)?;
     emit::uart_pins(&mut out, &TARGET, &boards);
     ethernet_pins(&mut out, &boards);
     emit::select_board(&mut out, &boards);
+    write_generated(&out)?;
 
-    write_generated(&out)
+    write_catalog(&emit::catalog(&boards, &CATALOG_COLUMNS, "")?)
 }
 
 // --- The RP2350-specific slice of a boards/*.toml -----------------------
@@ -68,7 +70,7 @@ const CATALOG_COLUMNS: [Column<Rp2350>; 1] = [Column {
     header: "Ethernet",
     cell: |b| {
         b.ext.ethernet.as_ref().map_or_else(
-            || "—".to_string(),
+            || "x".to_string(),
             |e| {
                 format!(
                     "{} (int {}, cs {}, sck {}, io0 {}, io1 {}, rst {})",

@@ -4,12 +4,16 @@
 
 [package]
 name = "ssh-stamp-board-codegen"
-version = "0.1.0"
-edition = "2024"
 authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
 description = "Board Support Package codegen shared by the ssh-stamp BSP build scripts"
-license = "GPL-3.0-or-later"
-repository = "https://github.com/brainstorm/ssh-stamp"
+documentation = "https://docs.rs/ssh-stamp-board-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
 
 # Short path for build scripts: `board_codegen::emit::…`.
 [lib]

@@ -13,15 +13,17 @@
 //!
 //! The TOML files are the single source of truth for pin numbers. No human
 //! writes or edits the generated Rust code.
-//!
+#![doc = include_str!(concat!(env!("OUT_DIR"), "/board_catalog.md"))]
 //! # Adding a board
 //!
 //! 1. Create `boards/{board-name}.toml` with a `[pins]` section (`uart_rx`,
-//!    `uart_tx`), an optional `[ethernet]` section, and an optional `url`.
+//!    `uart_tx`), an optional `[ethernet]` section, a `[build]` section
+//!    naming its chip, and an optional `url`.
 //! 2. Add `board-{name} = []` to `[features]` in `Cargo.toml`.
 //!
 //! No `.rs` file, no macro editing, no binary changes. The `build.rs`
-//! validates that selected features have matching TOML files.
+//! validates that selected features have matching TOML files, and the board
+//! shows up in the catalog above on the next `cargo xtask <board> doc`.
 //!
 //! # Difference from the ESP32 BSP
 //!
@@ -29,10 +31,6 @@
 //! rather than erasing them to `AnyPin`. embassy-rp constrains UART pins
 //! with per-instance `TxPin`/`RxPin` traits that `AnyPin` does not
 //! implement, so erasing would make the pins unusable.
-//!
-//! # Available boards
-//!
-//! See the [`board_catalog`] module for the generated table.
 
 #![no_std]
 

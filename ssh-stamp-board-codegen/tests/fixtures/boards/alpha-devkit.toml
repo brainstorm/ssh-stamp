@@ -14,3 +14,7 @@ widget_pin = 7
 
 [widget]
 enabled = true
+
+# Owned by `cargo xtask`; the catalog reads the chip name out of it.
+[build]
+chip = "testchip"
