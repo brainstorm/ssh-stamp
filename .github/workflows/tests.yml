@@ -17,9 +17,15 @@ on:
 permissions:
   contents: read
 
+# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
+# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
+# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-11-16
+
 jobs:
-  packer:
-    name: OTA tests
+  host:
+    name: Host test suites
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -29,6 +35,6 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
       - name: Package test
         run: cargo test

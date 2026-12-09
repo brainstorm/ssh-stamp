@@ -173,7 +173,8 @@ printed nowhere else. This is a local serial cable rather than a network peer
 
 UART, CAN and I2C pins are defined per-board in `boards/*.toml` files inside
 the board support crate of each platform. For Espressif boards that is
-[`boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards/`](../boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards). Each board feature (e.g. `board-esp32c6-devkitc`) selects a
+[`boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards/`](../boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards); for the RP2350 ones,
+[`ssh-stamp-rp2350-boards/boards/`](../ssh-stamp-rp2350-boards/boards). Each board feature (e.g. `board-esp32c6-devkitc`) selects a
 specific PCB and its pin assignments. The TOML files are the single source of
 truth — no other file in the repository hard-codes pin numbers.
 

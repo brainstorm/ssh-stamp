@@ -33,18 +33,26 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
 members = [
+    # Host-side build tooling shared by the BSP build scripts.
+    "ssh-stamp-board-codegen",
     "ssh-stamp-hal",
     "boards/ssh-stamp-esp/ssh-stamp-esp32",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-boards",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-hil",
+    "ssh-stamp-rp2350",
+    "ssh-stamp-rp2350-boards",
     "ssh-stamp-ota",
     "xtask",
 ]
+# Third-party code we only carry a patch against. Excluded so `cargo fmt
+# --all` and the workspace lints leave it alone: it has to stay diffable
+# against the upstream release it came from.
+exclude = ["vendor/embassy-net-wiznet"]
 # What a `cargo test` / `build` / `check` at the root operates on. Any crates
 # that are buildable on the host are here. The firmware crates are left out
 # and must be run using the `cargo xtask <target> <cargo command>` syntax.
-default-members = [".", "ssh-stamp-ota", "xtask"]
+default-members = [".", "ssh-stamp-board-codegen", "ssh-stamp-ota", "xtask"]
 
 [workspace.package]
 version = "1.0.4"
@@ -73,6 +81,7 @@ workspace = true
 # these in step with `workspace.package.version`.
 ssh-stamp = { path = ".", version = "1.0.4", default-features = false }
 ssh-stamp-hal = { path = "ssh-stamp-hal", version = "1.0.4" }
+ssh-stamp-board-codegen = { path = "ssh-stamp-board-codegen", version = "1.0.4" }
 ssh-stamp-esp32 = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32", version = "1.0.4", default-features = false }
 ssh-stamp-esp32-boards = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32-boards", version = "1.0.4" }
 ssh-stamp-esp32-entropy = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy", version = "1.0.4", default-features = false }
@@ -141,9 +150,6 @@ smoltcp = { version = "0.12", default-features = false, features = [
 # Utilities
 log = "0.4"
 static_cell = { version = "2.1" }
-once_cell = { version = "1", features = [
-    "critical-section",
-], default-features = false }
 portable-atomic = "1"
 snafu = { version = "0.8", default-features = false }
 pastey = "0.1"
@@ -227,3 +233,26 @@ sftp-ota = ["ssh-stamp-ota/sftp"]
 # Enables CAN bus tunnelling over SSH via the "can" subsystem
 can = ["dep:embedded-can"]
 mem-probe = []
+
+# Hardened embassy-net-wiznet 0.3.0, vendored under vendor/ (see the README
+# there for the delta and how to retire it).
+#
+# `read_frame` trusts the 2-byte length the chip puts in front of each
+# received frame: it computes `len - 2` (underflow panic with this
+# workspace's `overflow-checks = true`) and then slices the caller's buffer
+# to that length (out-of-range panic regardless). Either one kills the
+# firmware on a malformed length, which is not something a networked device
+# may do — and on the W6300 the driver disables MAC filtering, so every
+# frame on the wire reaches that code.
+#
+# `write_frame` additionally spins forever if the chip never reports free
+# TX space, wedging the driver task.
+#
+# In-tree rather than a git dependency because patching one crate out of
+# embassy's monorepo pulls its sibling path deps from git too: that drags in
+# a second `embassy-time-driver`, and cargo refuses two packages claiming
+# the same `links = "embassy-time"` as embassy-rp's.
+#
+# Drop this once a release carries both fixes.
+[patch.crates-io]
+embassy-net-wiznet = { path = "vendor/embassy-net-wiznet" }

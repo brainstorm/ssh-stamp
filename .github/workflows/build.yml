@@ -16,6 +16,12 @@ on:
     branches:
       - main
 
+# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
+# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
+# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-11-16
+
 jobs:
   targets:
     name: Build ${{ matrix.target.name }}
@@ -52,7 +58,7 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imc-unknown-none-elf,riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
           components: rust-src, clippy, rustfmt
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.target.xtensa }}
@@ -81,6 +87,27 @@ jobs:
         if: matrix.target.extra_features
         run: cargo xtask ${{ matrix.target.name }} clippy --release --features ${{ matrix.target.extra_features }} -- -D warnings
 
+  # The RP2350 port is not wired into xtask yet (xtask/src/board.rs only
+  # knows the ESP32 family), so it is built with plain cargo for now.
+  rp2350:
+    name: Build w6300-evb-pico2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cache
+        uses: mozilla-actions/sccache-action@v0.0.10
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Rust toolchain for Cortex-M33
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          target: thumbv8m.main-none-eabihf
+          toolchain: nightly-2026-11-16
+          components: rust-src, clippy
+      - name: Build
+        run: cargo build --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf
+      - name: Clippy
+        run: cargo clippy --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf -- -D warnings
+
   lint:
     name: Lints and format
     runs-on: ubuntu-latest
@@ -90,7 +117,7 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
           components: clippy, rustfmt
       # Firmware clippy runs per target in the build matrix above. This
       # lints every host crate instead, the default set already includes
@@ -111,7 +138,7 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
       - name: Build utility
         run: cargo build --package ssh-stamp-ota --bin packer --features std
 
@@ -125,11 +152,12 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
+      # The RP2350 crates are excluded: they do not build for the ESP triple.
       - name: Build all docs
-        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude ssh-stamp-rp2350 --exclude ssh-stamp-rp2350-boards --exclude ssh-stamp-board-codegen
       - name: Check doc warnings
-        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask 2>&1 | grep -iE "broken|warning.*link" || true
+        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude ssh-stamp-rp2350 --exclude ssh-stamp-rp2350-boards --exclude ssh-stamp-board-codegen 2>&1 | grep -iE "broken|warning.*link" || true
 
   # Packages every publishable crate and builds each one from its .crate
   # tarball, as `cargo publish` will on release. The tarballs are built outside
@@ -146,8 +174,18 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
+      # ssh-stamp-board-codegen is a host crate (it runs inside the BSP build
+      # scripts), so it is checked for the host, apart from the firmware
+      # crates. Until it is on crates.io, the crates that build-depend on it
+      # cannot resolve it in a separate dry run, so they sit this out.
+      - name: Dry-run publish (host crates)
+        run: cargo publish -p ssh-stamp-board-codegen --dry-run
       - name: Dry-run publish
         env:
           RUSTFLAGS: '-C force-frame-pointers --cfg getrandom_backend="extern_impl"'
-        run: cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
+        run: >-
+          cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
+          --exclude ssh-stamp-board-codegen
+          --exclude ssh-stamp-esp32-boards
+          --exclude ssh-stamp-esp32

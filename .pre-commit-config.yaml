@@ -11,9 +11,15 @@ repos:
         entry: cargo fmt --all -- --check --color always
         language: system
         pass_filenames: false
+      # No `--workspace` here: the members target different architectures
+      # (RISC-V, Xtensa, Cortex-M) and some are host-side crates, so a
+      # single invocation would try to build them all for whichever target
+      # happened to be the default. This lints the host crates (the
+      # workspace default-members), as the CI lint job does; firmware is
+      # linted per target with `cargo xtask <target> clippy`.
       - id: clippy
         name: clippy
-        description: Run clippy with project lint rules
-        entry: cargo clippy --workspace -- -D warnings
+        description: Lint the host crates
+        entry: cargo clippy --all-targets --features ssh-stamp-ota/std,can,ipv6,mem-probe -- -D warnings
         language: system
         pass_filenames: false

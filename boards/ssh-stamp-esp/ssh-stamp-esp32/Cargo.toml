@@ -72,7 +72,6 @@ embedded-storage-async = { workspace = true }
 ssh-stamp-esp32-boards = { workspace = true, optional = true }
 ssh-stamp-esp32-entropy = { workspace = true }
 
-once_cell = { workspace = true }
 sunset-async = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }

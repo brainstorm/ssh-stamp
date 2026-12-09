@@ -25,6 +25,7 @@ use log::{debug, error, info, warn};
 use ssh_stamp_hal::{BandMode, WifiApConfigStatic};
 #[cfg(feature = "can")]
 use sunset::ChanHandle;
+use sunset::SignKey;
 use sunset_async::SunsetMutex;
 #[cfg(feature = "mem-probe")]
 use {
@@ -289,4 +290,24 @@ fn generate_wifi_password() -> Result<String<63>, sunset::Error> {
         let _ = pw.push(WIFI_PASSWORD_CHARS[(byte as usize) % 62] as char);
     }
     Ok(pw)
+}
+
+/// Log the SSH host key fingerprint so it can be verified out-of-band on
+/// first connection.
+///
+/// Public because platforms without `WiFi` (wired Ethernet ports) never
+/// call [`prepare_ap_config`], but still want the fingerprint at boot.
+pub fn print_hostkey_fingerprint(hostkey: &SignKey) {
+    match hostkey {
+        SignKey::Ed25519(_) => {
+            let pubkey = hostkey.pubkey();
+            match pubkey.fingerprint() {
+                Ok(fp) => info!("SSH hostkey fingerprint: {fp}"),
+                Err(e) => warn!("Failed to compute fingerprint: {e:?}"),
+            }
+        }
+        SignKey::AgentEd25519(_) => {
+            warn!("Unsupported key type for fingerprint");
+        }
+    }
 }

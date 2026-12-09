@@ -30,6 +30,18 @@ espup install
 source $HOME/export-esp.sh
 ```
 
+The RP2350 boards use a different flasher and a stock Rust target, so no
+extra toolchain is involved:
+
+```
+rustup target add thumbv8m.main-none-eabihf
+cargo install probe-rs-tools --locked   # SWD flashing + logs
+```
+
+They are not wired into `cargo xtask` yet; see
+[`ssh-stamp-rp2350/README.md`](../ssh-stamp-rp2350/README.md) for the plain
+cargo commands that build and flash them.
+
 ## Building
 
 Name either a **board** (builds the firmware binary) or a library only **chip**
@@ -136,8 +148,10 @@ therefore published by hand:
 
 ```
 cargo login
+cargo publish -p ssh-stamp-board-codegen    # host crate, published first
 RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
-  cargo publish --workspace --target riscv32imac-unknown-none-elf
+  cargo publish --workspace --exclude ssh-stamp-board-codegen \
+  --target riscv32imac-unknown-none-elf
 ```
 
 Then, in each crate's settings on crates.io, add `brainstorm/ssh-stamp` with
