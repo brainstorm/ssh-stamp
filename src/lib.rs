@@ -142,6 +142,7 @@ pub mod can;
 pub mod config;
 pub mod errors;
 pub mod handle;
+pub mod ipv4;
 pub mod json;
 pub mod mem_probe;
 pub mod platform;

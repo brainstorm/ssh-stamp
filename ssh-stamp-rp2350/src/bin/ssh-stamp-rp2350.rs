@@ -248,8 +248,11 @@ async fn main(spawner: Spawner) -> ! {
     // would give the board a different address on each power cycle —
     // churning ARP entries and DHCP leases for no reason. It also keeps the
     // address stable when the TRNG comes up cold and the default is zeros.
-    let stored_mac = { config.lock().await.mac };
-    let mut ethernet = W6300Ethernet::new(spawner, stored_mac, seed, spi, int, reset);
+    let (stored_mac, ipv4_static) = {
+        let c = config.lock().await;
+        (c.mac, c.ipv4_static.clone())
+    };
+    let mut ethernet = W6300Ethernet::new(spawner, stored_mac, seed, ipv4_static, spi, int, reset);
     let stack = match ethernet.bring_up().await {
         Ok(stack) => stack,
         Err(e) => {

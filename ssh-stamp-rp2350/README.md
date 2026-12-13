@@ -123,7 +123,10 @@ outside it, so a store bug cannot scribble on the firmware.
 ## First boot
 
 There is no WiFi AP to fall back on: the address comes from DHCP, or from
-the static fallback (`192.168.4.1/24`) when nothing answers.
+the static fallback (`192.168.4.1/24` unless built with
+`SSH_STAMP_CONFIG_IPV4_ADDRESS`) when nothing answers. Once provisioned,
+`SSH_STAMP_IPV4` pins a static address and skips DHCP; see
+[USING.md](../docs/USING.md).
 
 1. `cargo xtask run w6300-evb-pico2`, watch USB CDC for `W6300: IPv4 <addr>`.
 2. `ssh -o SendEnv=SSH_STAMP_PUBKEY root@<addr>` with `SSH_STAMP_PUBKEY`

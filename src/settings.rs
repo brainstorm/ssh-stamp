@@ -7,13 +7,13 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Compile-time constants: default IP, `WiFi` character set, buffer sizes.
+//! Compile-time constants: `WiFi` character set, buffer sizes. The default IPv4
+//! address lives in [`crate::ipv4`].
 //!
 //! The heap and buffer sizes are build-time config values declared in this crate's
 //! `build.rs` via `esp-config`. They can be overridden with `SSH_STAMP_CONFIG_*`
 //! environment variables.
 
-use core::net::Ipv4Addr;
 use esp_config::esp_config_int;
 
 // SSH server settings
@@ -21,8 +21,6 @@ use esp_config::esp_config_int;
 //pub(crate) const PORT: u16 = 22;
 pub(crate) const SSH_STAMP_IDENT: &str = env!("SSH_STAMP_IDENT");
 pub(crate) const KEY_SLOTS: usize = 1; // TODO: Document whether this a "reasonable default"? Justify why?
-pub const DEFAULT_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 4, 1); // TODO: Expose this setting via
-// SSH_STAMP env var?
 
 // WiFi SSID and password character set (alphanumeric)
 pub(crate) const WIFI_PASSWORD_CHARS: &[u8; 62] =

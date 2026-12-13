@@ -12,12 +12,22 @@ fn main() {
 
     generate_config(
         "ssh-stamp",
-        &[option(
-            "heap_size",
-            "Global allocator heap size in bytes",
-            60 * 1024,
-            16 * 1024..257 * 1024,
-        )],
+        &[
+            option(
+                "heap_size",
+                "Global allocator heap size in bytes",
+                60 * 1024,
+                16 * 1024..257 * 1024,
+            ),
+            // Validated at compile time by `ssh_stamp::ipv4::DEFAULT_ADDRESS`.
+            string_option(
+                "ipv4_address",
+                "Default IPv4 address/prefix: the WiFi access point's address, \
+                 and the wired fallback when no DHCP server answers. \
+                 Overridden per device by the `SSH_STAMP_IPV4` SSH env var.",
+                "192.168.4.1/24",
+            ),
+        ],
         true,
         true,
     );
@@ -60,6 +70,19 @@ fn option(
         description: description.to_string(),
         default_value: Value::Integer(default),
         constraint: Some(Validator::IntegerInRange(range)),
+        stability: esp_config::Stability::Unstable,
+        active: true,
+        display_hint: esp_config::DisplayHint::None,
+    }
+}
+
+/// A free-form string option.
+fn string_option(name: &str, description: &str, default: &str) -> ConfigOption {
+    ConfigOption {
+        name: name.to_string(),
+        description: description.to_string(),
+        default_value: Value::String(default.to_string()),
+        constraint: None,
         stability: esp_config::Stability::Unstable,
         active: true,
         display_hint: esp_config::DisplayHint::None,

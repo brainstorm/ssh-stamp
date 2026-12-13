@@ -33,9 +33,7 @@
 //! and the retirement checklist.
 
 use embassy_executor::Spawner;
-use embassy_net::{
-    Config as NetConfig, ConfigV4, Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4,
-};
+use embassy_net::{Config as NetConfig, ConfigV4, Stack, StackResources, StaticConfigV4};
 use embassy_net_wiznet::chip::W6300;
 use embassy_net_wiznet::{Device, Runner, State};
 use embassy_rp::gpio::{Input, Output};
@@ -46,6 +44,7 @@ use embassy_time::{Delay, Duration, Timer, with_timeout};
 use embedded_hal_async::spi::{Operation, SpiDevice};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use log::{error, info, warn};
+use ssh_stamp::ipv4;
 use ssh_stamp_hal::{HalError, NetworkProviderHal, WifiError};
 use static_cell::StaticCell;
 
@@ -58,22 +57,6 @@ pub const W6300_SPI_CLK_HZ: u32 = 8_000_000;
 /// The link either comes up in a second or two or something is wrong; a
 /// board with no cable should say so rather than hang forever.
 const LINK_TIMEOUT: Duration = Duration::from_secs(20);
-
-/// Address used when no DHCP server answers.
-///
-/// 192.168.4.1 to match what the other ports serve on their access point, so
-/// the address to point a client at is the same story on every board.
-///
-/// TODO(#125): two follow-ups, both deliberately out of scope here.
-/// Take the address from `SSHStampConfig::ipv4_static`, which already exists
-/// and is already persisted — it is a constant here only because `bring_up`
-/// has no view of the stored config. And offer the same fallback on the
-/// station path of the `WiFi` ports, where a board that associates but never
-/// gets a lease is currently just unreachable; on this board the fallback
-/// has been the difference between debugging a link and guessing at one.
-pub const FALLBACK_IPV4: Ipv4Address = Ipv4Address::new(192, 168, 4, 1);
-/// Prefix length for [`FALLBACK_IPV4`].
-pub const FALLBACK_PREFIX: u8 = 24;
 
 /// How long to wait for a DHCP lease.
 ///
@@ -187,6 +170,8 @@ pub struct W6300Ethernet {
     spawner: Spawner,
     mac: [u8; 6],
     seed: u64,
+    /// The stored `SSH_STAMP_IPV4` address: used instead of DHCP when set.
+    ipv4_static: Option<StaticConfigV4>,
     /// Taken by [`NetworkProviderHal::bring_up`]; `None` afterwards.
     parts: Option<(W6300Spi, Input<'static>, Output<'static>)>,
 }
@@ -194,11 +179,16 @@ pub struct W6300Ethernet {
 impl W6300Ethernet {
     /// `int` is the W6300's `INTn` (active low), `reset` its `RSTn` — the
     /// driver pulses reset itself during init.
+    ///
+    /// `ipv4_static` is the stored `SSH_STAMP_IPV4` address. Without one the
+    /// board asks for a DHCP lease and falls back to
+    /// [`ssh_stamp::ipv4::DEFAULT_ADDRESS`] when none comes.
     #[must_use]
     pub fn new(
         spawner: Spawner,
         mac: [u8; 6],
         seed: u64,
+        ipv4_static: Option<StaticConfigV4>,
         spi: W6300Spi,
         int: Input<'static>,
         reset: Output<'static>,
@@ -207,6 +197,7 @@ impl W6300Ethernet {
             spawner,
             mac,
             seed,
+            ipv4_static,
             parts: Some((spi, int, reset)),
         }
     }
@@ -248,10 +239,13 @@ impl NetworkProviderHal for W6300Ethernet {
         self.spawner
             .spawn(ethernet_task(runner).map_err(|_| HalError::Wifi(WifiError::Initialization))?);
 
-        // No AP fallback on this board: DHCP is the only way in.
+        let net_config = match &self.ipv4_static {
+            Some(s) => NetConfig::ipv4_static(s.clone()),
+            None => NetConfig::dhcpv4(embassy_net::DhcpConfig::default()),
+        };
         let (stack, net_runner) = embassy_net::new(
             device,
-            NetConfig::dhcpv4(embassy_net::DhcpConfig::default()),
+            net_config,
             RESOURCES.init(StackResources::<3>::new()),
             self.seed,
         );
@@ -279,43 +273,48 @@ impl NetworkProviderHal for W6300Ethernet {
             return Err(HalError::Wifi(WifiError::Initialization));
         }
 
-        info!(
-            "W6300: link up, requesting DHCP lease (up to {}s)",
-            DHCP_TIMEOUT.as_secs()
-        );
-        if with_timeout(DHCP_TIMEOUT, stack.wait_config_up())
-            .await
-            .is_err()
-        {
-            // Directly attached to a laptop, or on a segment with no DHCP
-            // server, there is nothing to wait for. Take a fixed address so
-            // the board is still reachable rather than sitting unusable.
-            warn!(
-                "W6300: no DHCP lease after {}s, falling back to static {}/{}",
-                DHCP_TIMEOUT.as_secs(),
-                FALLBACK_IPV4,
-                FALLBACK_PREFIX
+        if self.ipv4_static.is_some() {
+            info!("W6300: link up, using the static IPv4 set by SSH_STAMP_IPV4");
+        } else {
+            info!(
+                "W6300: link up, requesting DHCP lease (up to {}s)",
+                DHCP_TIMEOUT.as_secs()
             );
-            stack.set_config_v4(ConfigV4::Static(StaticConfigV4 {
-                address: Ipv4Cidr::new(FALLBACK_IPV4, FALLBACK_PREFIX),
-                // No router and no resolver: this is a point-to-point link
-                // to whatever is on the other end of the cable.
-                gateway: None,
-                // `Default` rather than `heapless::Vec::new()`: embassy-net
-                // builds against a different heapless major than this
-                // workspace, so the type cannot be named here.
-                dns_servers: Default::default(),
-            }));
-
-            // Applying a static config completes immediately, but wait so
-            // the address is actually live before anything binds to it.
-            if with_timeout(Duration::from_secs(5), stack.wait_config_up())
+            if with_timeout(DHCP_TIMEOUT, stack.wait_config_up())
                 .await
                 .is_err()
             {
-                error!("W6300: static fallback did not come up");
-                return Err(HalError::Wifi(WifiError::Initialization));
+                // Directly attached to a laptop, or on a segment with no DHCP
+                // server, there is nothing to wait for. Take the build-time
+                // default so the board is still reachable rather than
+                // sitting unusable.
+                let address = ipv4::DEFAULT_ADDRESS;
+                warn!(
+                    "W6300: no DHCP lease after {}s, falling back to {address} \
+                     (set SSH_STAMP_IPV4 to choose another)",
+                    DHCP_TIMEOUT.as_secs(),
+                );
+                stack.set_config_v4(ConfigV4::Static(StaticConfigV4 {
+                    address,
+                    // No router and no resolver: this is a point-to-point
+                    // link to whatever is on the other end of the cable.
+                    gateway: None,
+                    // `Default` rather than `heapless::Vec::new()`:
+                    // embassy-net builds against a different heapless major
+                    // than this workspace, so the type cannot be named here.
+                    dns_servers: Default::default(),
+                }));
             }
+        }
+
+        // Applying a static config completes immediately, but wait so the
+        // address is actually live before anything binds to it.
+        if with_timeout(Duration::from_secs(5), stack.wait_config_up())
+            .await
+            .is_err()
+        {
+            error!("W6300: static IPv4 did not come up");
+            return Err(HalError::Wifi(WifiError::Initialization));
         }
 
         if let Some(cfg) = stack.config_v4() {
