@@ -26,43 +26,27 @@ changes, where that change is going, and what to delete when it lands.
 | Upstream | <https://github.com/embassy-rs/embassy/tree/main/embassy-net-wiznet> |
 | Base | crates.io release 0.3.0, unmodified except for `src/device.rs` |
 | Licence | MIT OR Apache-2.0 (see `.reuse/dep5`) |
-| Status | both changes proposed upstream; see [Retiring this](#retiring-this) |
+| Status | part on embassy `main`, part pending upstream; see [Retiring this](#retiring-this) |
 
-Two failure modes in the MACRAW path, both reachable on the
-W6300-EVB-Pico2:
+`src/device.rs` is 0.3.0's with `read_frame` and `write_frame` taken from
+embassy `main`, plus one pending fix. Three failure modes in the MACRAW
+path, all reachable on the W6300-EVB-Pico2:
 
-1. **`write_frame` spins forever** waiting for TX buffer space, with no
-   timeout and no yield:
-
-   ```rust
-   while self.get_tx_free_size().await? < frame.len() as u16 {}
-   ```
-
-   A chip that stops reporting free space wedges the driver task
-   permanently — and since `Runner::run` is the only thing servicing RX,
-   TX and link state, the interface is dead rather than degraded. The
-   loop also holds the `SpiDevice` throughout, so it pins the bus, and on
-   a cooperative executor it starves the tasks that could have reported
-   the problem. Ours bounds the wait at 1 s, yields between polls, and
-   returns `Ok(0)`. The caller already tolerates that: it discards the
-   result and marks the send done, so a timeout is indistinguishable from
-   a frame the wire lost.
-
-2. **`read_frame` recovers from a bad length header by trusting it.**
-   Upstream stopped the panics after 0.3.0 (commit `14592448`: `raw < 2`
-   underflowed, and an oversized header indexed past the caller's
-   buffer). What is left is the recovery path — on a corrupt header the
-   read pointer is still advanced by an offset derived from that header,
-   up to ~64 KiB, so reading resumes mid-frame and every header after it
-   is misaligned too.
-
-   Ours uses the bound already in hand: `RSR`, read at the top of the
-   function, is what the chip says is queued, and a header can never
-   legitimately claim more. `raw < 2 || raw > rx_size` is therefore
-   corruption — discard the reported backlog and resynchronise on a
-   boundary the chip agrees with. Headers `RSR` corroborates keep the
-   upstream truncate-and-skip behaviour, so a genuinely oversized frame
-   still does not cost the frames queued behind it.
+1. **A frame size header below 2 panics** (`raw - 2` underflows), and one
+   larger than the caller's buffer indexes past it. Fixed on `main` by
+   embassy#5706.
+2. **`write_frame` starves the executor** while it waits for TX buffer
+   space: the free size read can complete without suspending, so the loop
+   never yields. Fixed on `main` by embassy#7299, which yields between
+   reads.
+3. **A corrupt header desynchronises RX for good.** `main` still skips by
+   whatever size the header claims, so a header claiming more than was
+   received moves the read pointer past the chip's write pointer. The
+   driver then replays stale ring buffer contents as new frames. Injecting
+   one such header every 50 frames on this board gave 38% ping loss, 345
+   duplicate replies and multi-second RTTs. With the fix (discard what was
+   received, as Espressif's driver does in `wiznet_reset_rx_buffer`) it
+   gave the expected 2% loss and nothing else. Pending upstream.
 
 This matters more here than it looks: the W6300 init path disables the
 MAC address filter (upstream found DHCP fails with it on), so every frame
@@ -70,26 +54,26 @@ on the segment reaches this code.
 
 ### Keeping it honest
 
-Only `src/device.rs` differs. To see the full local delta against the
-release:
+`vendor/check.sh` runs in CI. It downloads the 0.3.0 release and fails if
+anything other than `src/device.rs` differs, so an undocumented local
+change cannot slip in, and it warns as soon as crates.io carries a newer
+release, which is the cue to retire the copy. Run it locally the same way:
 
 ```
-diff -ru ~/.cargo/registry/src/*/embassy-net-wiznet-0.3.0/src \
-         vendor/embassy-net-wiznet/src
+vendor/check.sh
 ```
-
-The version proposed upstream carries `warn!` lines on both recovery
-paths; the vendored copy takes the same branches silently, because 0.3.0
-predates the crate's `fmt` module and adding a logging dependency to a
-vendored crate is not worth two lines.
 
 ### Retiring this
 
-When a release carries both changes: delete `vendor/embassy-net-wiznet/`,
-drop the `[patch.crates-io]` block and the `exclude` entry from the root
-`Cargo.toml`, drop the `vendor/embassy-net-wiznet/*` stanza from
-`.reuse/dep5`, and bump `embassy-net-wiznet` in
-`ssh-stamp-rp2350/Cargo.toml`.
+Fixes 1 and 2 are on embassy `main` (`70938e8`) but unreleased. Fix 3
+is the branch `wiznet-rx-resync` on <https://github.com/brainstorm/embassy>,
+to be proposed upstream with a reference to this port's PR.
+
+When a release carries all three: delete `vendor/embassy-net-wiznet/`
+and `vendor/check.sh`'s entry for it, drop the `[patch.crates-io]` block
+and the `exclude` entry from the root `Cargo.toml`, drop the
+`vendor/embassy-net-wiznet/*` stanza from `.reuse/dep5`, and bump
+`embassy-net-wiznet` in `ssh-stamp-rp2350/Cargo.toml`.
 
 A git dependency on embassy's `main` is not an option in the meantime:
 patching one crate out of that monorepo resolves its sibling path deps

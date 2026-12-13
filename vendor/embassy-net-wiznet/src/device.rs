@@ -1,14 +1,9 @@
 use core::marker::PhantomData;
 
-use embassy_time::Timer;
+use embassy_futures::yield_now;
 use embedded_hal_async::spi::SpiDevice;
 
 use crate::chip::Chip;
-
-/// How long `write_frame` waits for the chip to free TX buffer space.
-const TX_FREE_TIMEOUT_MS: u32 = 1000;
-/// Poll interval while waiting for TX buffer space.
-const TX_FREE_POLL_MS: u64 = 2;
 
 #[repr(u8)]
 enum Command {
@@ -212,42 +207,29 @@ impl<C: Chip, SPI: SpiDevice> WiznetDevice<C, SPI> {
         let start_ptr = self.get_rx_read_ptr().await?;
         let mut read_ptr = start_ptr;
 
-        // First two bytes gives the size of the received ethernet frame,
-        // including those two bytes.
-        let mut frame_bytes = [0u8; 2];
-        self.read_bytes(&mut read_ptr, &mut frame_bytes).await?;
-        let raw = u16::from_be_bytes(frame_bytes) as usize;
+        // First two bytes gives the size of the received ethernet frame
+        let expected_frame_size: usize = {
+            let mut frame_bytes = [0u8; 2];
+            self.read_bytes(&mut read_ptr, &mut frame_bytes).await?;
+            let raw = u16::from_be_bytes(frame_bytes) as usize;
+            if raw < 2 || raw > rx_size {
+                // Corrupted header. Skipping by its size would misalign the following frames, or move the
+                // read pointer past the received data, so discard everything received so far instead.
+                self.set_rx_read_ptr(start_ptr.wrapping_add(rx_size as u16)).await?;
+                self.command(Command::Receive).await?;
+                return Ok(0);
+            }
+            raw - 2
+        };
 
-        // The length comes out of the chip's RX buffer, so it is only as
-        // trustworthy as that buffer's state. Two values are impossible
-        // rather than merely surprising: one that does not cover its own
-        // two header bytes, and one claiming more than the chip just said
-        // is queued. Both used to take the whole firmware down —
-        // `raw - 2` underflows on the first (a panic with overflow-checks
-        // on, a huge value without) and `frame[..n]` goes out of range on
-        // the second.
-        //
-        // Either way the framing itself is no longer trustworthy, so there
-        // is no next header to seek to: drop the reported backlog and
-        // resynchronise on a boundary we know.
-        if raw < 2 || raw > rx_size {
-            let resync = start_ptr.wrapping_add(rx_size as u16);
-            self.set_rx_read_ptr(resync).await?;
-            self.command(Command::Receive).await?;
-            return Ok(0);
-        }
-        let expected_frame_size = raw - 2;
-
-        // A frame bigger than the caller's buffer is delivered truncated
-        // rather than overrunning it. Unlike the case above this one is
-        // legitimate, so the rest of the frame is skipped and the frames
-        // queued behind it are kept.
+        // Cap to frame buffer length to prevent out-of-bounds access when
+        // a corrupted header reports a size larger than the buffer.
         let read_len = expected_frame_size.min(frame.len());
 
         // Read the ethernet frame
         self.read_bytes(&mut read_ptr, &mut frame[..read_len]).await?;
 
-        // Bounded by the `raw > rx_size` check above.
+        // If the frame was larger than our buffer, skip the remaining bytes
         if expected_frame_size > read_len {
             read_ptr = read_ptr.wrapping_add((expected_frame_size - read_len) as u16);
         }
@@ -261,19 +243,9 @@ impl<C: Chip, SPI: SpiDevice> WiznetDevice<C, SPI> {
 
     /// Write an ethernet frame to the device. Returns number of bytes written
     pub async fn write_frame(&mut self, frame: &[u8]) -> Result<usize, SPI::Error> {
-        // Bounded, and yielding between attempts. The original spin had
-        // neither: a chip that never reports free space wedges this task
-        // forever, and because the loop only awaits SPI it also pins the
-        // bus. Dropping a frame is what the caller already tolerates (it
-        // discards the result and marks the send done), whereas never
-        // returning takes the link down for good.
-        let mut waited = 0u32;
         while self.get_tx_free_size().await? < frame.len() as u16 {
-            if waited >= TX_FREE_TIMEOUT_MS {
-                return Ok(0);
-            }
-            Timer::after_millis(TX_FREE_POLL_MS).await;
-            waited += TX_FREE_POLL_MS as u32;
+            // The free size read can complete without suspending, so yield to let other tasks run.
+            yield_now().await;
         }
         let write_ptr = self.get_tx_write_ptr().await?;
 

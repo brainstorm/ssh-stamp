@@ -26,11 +26,9 @@
 //! # Why the driver is vendored
 //!
 //! `embassy-net-wiznet` is patched in-tree (`vendor/embassy-net-wiznet`)
-//! because the released 0.3.0 can panic or wedge on frames this board
-//! actually sees. Both changes are headed upstream, and the vendored copy
-//! is deliberately kept to a single modified file so it can be deleted the
-//! moment a release carries them. `vendor/README.md` describes the delta
-//! and the retirement checklist.
+//! because the released 0.3.0 can panic, starve the executor or lose RX
+//! framing on this board. The patch is a single file, checked against the
+//! release in CI; `vendor/README.md` describes it and how to retire it.
 
 use embassy_executor::Spawner;
 use embassy_net::{Config as NetConfig, ConfigV4, Stack, StackResources, StaticConfigV4};
