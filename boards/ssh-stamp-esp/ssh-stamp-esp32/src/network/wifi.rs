@@ -25,7 +25,9 @@ use edge_nal_embassy::{Udp, UdpBuffers};
 use embassy_executor::Spawner;
 use embassy_net::DhcpConfig;
 use embassy_net::tcp::TcpSocket;
-use embassy_net::{IpListenEndpoint, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
+use embassy_net::{
+    ConfigV4, IpListenEndpoint, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4,
+};
 use embassy_time::{Duration, Timer};
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::{
@@ -167,49 +169,83 @@ impl NetworkProviderHal for EspWifi {
                 )
                 .map_err(|_| HalError::Wifi(WifiError::Initialization))?,
             );
-            loop {
-                debug!("Checking if link is up");
-                if ap_stack.is_link_up() {
-                    if let Some(config) = ap_stack.config_v4() {
-                        esp_println::println!(
-                            "{}",
-                            json::Pretty::new(json::NetUp {
-                                ssid: ap_config.ap_ssid.as_str(),
-                                role: "ap",
-                                ip: config.address.address(),
-                            })
-                        );
-                    }
-                    break;
-                }
-                Timer::after(Duration::from_millis(500)).await;
-            }
+            wait_for_ap(ap_stack, ap_config.ap_ssid.as_str()).await;
         } else {
-            let mut retry_count = 0;
-            loop {
-                debug!("Checking if station has received IP address");
-                if ap_stack.is_config_up() {
-                    if let Some(config) = ap_stack.config_v4() {
-                        esp_println::println!(
-                            "{}",
-                            json::Pretty::new(json::NetUp {
-                                ssid: sta_ssid_static,
-                                role: "station",
-                                ip: config.address.address(),
-                            })
-                        );
-                    }
-                    break;
-                }
-                retry_count += 1;
-                if retry_count > STATION_MODE_MAX_RETRY_SECONDS {
-                    return Err(HalError::Wifi(WifiError::StationMode));
-                }
-                Timer::after(Duration::from_millis(1000)).await;
-            }
+            wait_for_station(ap_stack, sta_ssid_static, self.ipv4_static.is_some()).await?;
         }
 
         Ok(ap_stack)
+    }
+}
+
+/// Waits for the access point to come up and announces its address.
+async fn wait_for_ap(stack: Stack<'static>, ssid: &str) {
+    loop {
+        debug!("Checking if link is up");
+        if stack.is_link_up() {
+            if let Some(config) = stack.config_v4() {
+                esp_println::println!(
+                    "{}",
+                    json::Pretty::new(json::NetUp {
+                        ssid,
+                        role: "ap",
+                        ip: config.address.address(),
+                    })
+                );
+            }
+            return;
+        }
+        Timer::after(Duration::from_millis(500)).await;
+    }
+}
+
+/// Waits for the station to get an address and announces it.
+///
+/// Associated but without a DHCP lease, it falls back to
+/// [`ipv4::DEFAULT_ADDRESS`] so the board stays reachable on that network.
+///
+/// # Errors
+///
+/// [`WifiError::StationMode`] if the station never associates (wrong
+/// credentials or no such AP), or never gets an address despite a stored
+/// static one; the caller answers by falling back to AP mode.
+async fn wait_for_station(
+    stack: Stack<'static>,
+    ssid: &str,
+    has_static: bool,
+) -> Result<(), HalError> {
+    let mut retry_count = 0;
+    let mut fell_back = false;
+    loop {
+        debug!("Checking if station has received IP address");
+        if stack.is_config_up() {
+            if let Some(config) = stack.config_v4() {
+                esp_println::println!(
+                    "{}",
+                    json::Pretty::new(json::NetUp {
+                        ssid,
+                        role: "station",
+                        ip: config.address.address(),
+                    })
+                );
+            }
+            return Ok(());
+        }
+        retry_count += 1;
+        if retry_count > STATION_MODE_MAX_RETRY_SECONDS {
+            if fell_back || has_static || !stack.is_link_up() {
+                return Err(HalError::Wifi(WifiError::StationMode));
+            }
+            warn!(
+                "Wifi station: no DHCP lease after {STATION_MODE_MAX_RETRY_SECONDS}s, \
+                 falling back to {} (set SSH_STAMP_IPV4 to choose another)",
+                ipv4::DEFAULT_ADDRESS
+            );
+            stack.set_config_v4(ConfigV4::Static(ipv4::fallback_config()));
+            fell_back = true;
+            continue;
+        }
+        Timer::after(Duration::from_millis(1000)).await;
     }
 }
 

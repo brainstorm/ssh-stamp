@@ -43,7 +43,8 @@ use embedded_hal_async::spi::{Operation, SpiDevice};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use log::{error, info, warn};
 use ssh_stamp::ipv4;
-use ssh_stamp_hal::{HalError, NetworkProviderHal, WifiError};
+use ssh_stamp::json::Mac;
+use ssh_stamp_hal::{HalError, NetworkError, NetworkProviderHal};
 use static_cell::StaticCell;
 
 /// SPI clock for the W6300.
@@ -207,23 +208,11 @@ impl W6300Ethernet {
 
 impl NetworkProviderHal for W6300Ethernet {
     async fn bring_up(&mut self) -> Result<Stack<'static>, HalError> {
-        let (spi, int, reset) = self
-            .parts
-            .take()
-            .ok_or(HalError::Wifi(WifiError::Initialization))?;
+        let init_failed = || HalError::Network(NetworkError::Initialization);
+        // `bring_up` may only run once: the hardware is moved into the driver.
+        let (mut spi, int, reset) = self.parts.take().ok_or_else(init_failed)?;
 
-        info!(
-            "W6300: MAC {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}, SPI {} Hz",
-            self.mac[0],
-            self.mac[1],
-            self.mac[2],
-            self.mac[3],
-            self.mac[4],
-            self.mac[5],
-            W6300_SPI_CLK_HZ
-        );
-
-        let mut spi = spi;
+        info!("W6300: MAC {}, SPI {W6300_SPI_CLK_HZ} Hz", Mac(self.mac));
         probe_w6300(&mut spi).await;
 
         let state = ETH_STATE.init(State::<2, 2>::new());
@@ -235,11 +224,11 @@ impl NetworkProviderHal for W6300Ethernet {
                     // that never left reset: the driver checks VERSIONR
                     // before anything else.
                     warn!("W6300 init failed ({e:?}); check SPI wiring, clock and RSTn");
-                    HalError::Wifi(WifiError::Initialization)
+                    init_failed()
                 })?;
 
         self.spawner
-            .spawn(ethernet_task(runner).map_err(|_| HalError::Wifi(WifiError::Initialization))?);
+            .spawn(ethernet_task(runner).map_err(|_| init_failed())?);
 
         let net_config = match &self.ipv4_static {
             Some(s) => NetConfig::ipv4_static(s.clone()),
@@ -253,7 +242,7 @@ impl NetworkProviderHal for W6300Ethernet {
         );
 
         self.spawner
-            .spawn(net_task(net_runner).map_err(|_| HalError::Wifi(WifiError::Initialization))?);
+            .spawn(net_task(net_runner).map_err(|_| init_failed())?);
 
         // Bounded and logged rather than a bare await: these two calls
         // block forever on a board with no cable, an unsupported PHY bit or
@@ -272,7 +261,7 @@ impl NetworkProviderHal for W6300Ethernet {
                  of the cable reports.",
                 LINK_TIMEOUT.as_secs()
             );
-            return Err(HalError::Wifi(WifiError::Initialization));
+            return Err(HalError::Network(NetworkError::NoLink));
         }
 
         if self.ipv4_static.is_some() {
@@ -287,25 +276,15 @@ impl NetworkProviderHal for W6300Ethernet {
                 .is_err()
             {
                 // Directly attached to a laptop, or on a segment with no DHCP
-                // server, there is nothing to wait for. Take the build-time
-                // default so the board is still reachable rather than
-                // sitting unusable.
-                let address = ipv4::DEFAULT_ADDRESS;
+                // server: take the build-time default so the board is still
+                // reachable.
                 warn!(
-                    "W6300: no DHCP lease after {}s, falling back to {address} \
+                    "W6300: no DHCP lease after {}s, falling back to {} \
                      (set SSH_STAMP_IPV4 to choose another)",
                     DHCP_TIMEOUT.as_secs(),
+                    ipv4::DEFAULT_ADDRESS,
                 );
-                stack.set_config_v4(ConfigV4::Static(StaticConfigV4 {
-                    address,
-                    // No router and no resolver: this is a point-to-point
-                    // link to whatever is on the other end of the cable.
-                    gateway: None,
-                    // `Default` rather than `heapless::Vec::new()`:
-                    // embassy-net builds against a different heapless major
-                    // than this workspace, so the type cannot be named here.
-                    dns_servers: Default::default(),
-                }));
+                stack.set_config_v4(ConfigV4::Static(ipv4::fallback_config()));
             }
         }
 
@@ -316,7 +295,7 @@ impl NetworkProviderHal for W6300Ethernet {
             .is_err()
         {
             error!("W6300: static IPv4 did not come up");
-            return Err(HalError::Wifi(WifiError::Initialization));
+            return Err(HalError::Network(NetworkError::NoAddress));
         }
 
         if let Some(cfg) = stack.config_v4() {

@@ -464,6 +464,7 @@ dependencies = [
  "cfg-if",
  "cipher 0.5.2",
  "cpufeatures 0.3.1",
+ "rand_core 0.10.1",
  "zeroize",
 ]
 
@@ -4461,6 +4462,7 @@ dependencies = [
 name = "ssh-stamp-rp2350"
 version = "1.0.4"
 dependencies = [
+ "chacha20 0.10.2",
  "cortex-m",
  "cortex-m-rt",
  "embassy-executor",

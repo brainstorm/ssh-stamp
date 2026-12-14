@@ -23,8 +23,7 @@ ssh-stamp-rp2350-boards = { path = "../ssh-stamp-rp2350-boards", optional = true
 
 embassy-sync = { workspace = true }
 # Each platform crate picks its own executor arch; the workspace dep is
-# feature-free so ESP32 (arch-xtensa) and RP2350 (arch-cortex-m) do not
-# collide in the feature unifier.
+# feature-free so the platforms do not collide in the feature unifier.
 embassy-executor = { workspace = true, features = [
     "platform-cortex-m",
     "executor-thread",
@@ -65,12 +64,13 @@ cortex-m-rt = "0.7"
 # rather than embedded-alloc: its `init_from_slice` is safe, and the
 # workspace forbids `unsafe_code`.
 linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
-# Wipes the getrandom backend's staging block.
+# The DRBG behind getrandom, seeded from the TRNG (see src/rng.rs).
+chacha20 = { version = "0.10", default-features = false, features = ["rng", "zeroize"] }
+# Wipes seed material and the getrandom backend's staging block.
 zeroize = { version = "1", default-features = false }
 
 # Logging over the Pico 2's built-in USB: no debug probe or TTL adapter
-# needed, which matters because this board has no WiFi fallback if the
-# network never comes up.
+# needed to see why the network did not come up.
 embassy-usb-logger = "0.6"
 
 [features]
@@ -86,10 +86,8 @@ board-w6300-evb-pico2 = [
 ]
 
 # IC feature — selects the chip only; activated automatically by board
-# features. Unlike the Espressif crate this platform covers a single MCU
-# (embassy-rp is pinned to `rp235xa`), so the feature turns nothing on; it
-# exists so `cargo xtask build rp2350` can build the library without
-# committing to a PCB, the same way the bare ESP32 chips do.
+# features. embassy-rp is pinned to `rp235xa`, so it turns nothing on; it
+# names the chip so the library can be built without committing to a PCB.
 rp2350 = []
 
 [lints]

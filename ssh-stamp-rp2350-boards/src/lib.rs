@@ -4,9 +4,8 @@
 
 //! Board Support Package for ssh-stamp-rp2350.
 //!
-//! Counterpart of `ssh-stamp-esp32-boards`, with the same contract: board
-//! definitions live in `boards/*.toml` (one file per board, containing pin
-//! mappings and an optional documentation URL). The `build.rs` reads those
+//! Board definitions live in `boards/*.toml` (one file per board, containing
+//! pin mappings and an optional documentation URL). The `build.rs` reads those
 //! TOML files and generates all Rust code — board structs, the
 //! [`take_uart_pins!`] macro, the [`take_ethernet_pins!`] macro and the
 //! [`select_board!`] macro — into `OUT_DIR/boards_gen.rs`, included here.
@@ -23,9 +22,9 @@
 //!
 //! No `.rs` file, no macro editing, no binary changes. The `build.rs`
 //! validates that selected features have matching TOML files, and the board
-//! shows up in the catalog above on the next `cargo xtask <board> doc`.
+//! shows up in the catalog above the next time the docs are built.
 //!
-//! # Difference from the ESP32 BSP
+//! # Concrete pins
 //!
 //! The pin macros hand back embassy-rp's *concrete* `PIN_n` singletons
 //! rather than erasing them to `AnyPin`. embassy-rp constrains UART pins

@@ -56,29 +56,21 @@ impl PlatformServices for Rp2350Platform {
 
     /// The USB CDC logger is this port's only console and has no raw
     /// channel, so the text goes out as a `log` record and carries the
-    /// logger's level prefix. Nothing reaches this on a wired port yet: the
-    /// only caller is the `WiFi` provisioning path.
+    /// logger's level prefix.
     fn console_print(&self, text: core::fmt::Arguments<'_>) {
         log::info!("{text}");
     }
 }
 
-/// OTA is not implemented on this port.
+/// OTA is not implemented on this port; every operation refuses up front.
 ///
-/// Staging an image would be easy enough (the flash driver is right there),
-/// but *activating* it is not: the RP2350 boot ROM picks its image from a
-/// partition table, and this port ships neither an A/B layout nor a
-/// second-stage bootloader. Rather than accept an upload that could never
-/// boot — and risk bricking a board mid-write — every operation refuses
-/// up front. Reflash over USB (BOOTSEL/UF2) or SWD instead. The `sftp-ota`
-/// feature is deliberately not wired up for this crate.
-///
-/// TODO(#125): wire up OTA over SFTP, as the ESP32 port has. The blocker is
-/// the image layout, not the transport: it needs an RP2350 partition table
-/// with two slots inside the declared 4 MiB (see `flash.rs`, which currently
-/// hands the config the top sector and nothing else), a `finalize` that
-/// rewrites the boot selection, and a rollback path for an image that comes
-/// up dead. Only once that exists can these methods do anything but refuse.
+/// Staging an image is easy, but booting it is not: the RP2350 needs either a
+/// second-stage bootloader that jumps into the new image (`embassy-boot-rp`)
+/// or the boot ROM's A/B partitions with a trial boot that the new image
+/// confirms. Both need `unsafe` (the jump, or the ROM's `explicit_buy` and
+/// `get_sys_info` calls), which the workspace forbids. Accepting an upload
+/// that can never boot would only risk the board, so reflash over USB
+/// (BOOTSEL/UF2) or SWD instead.
 pub struct Rp2350OtaWriter;
 
 impl OtaActions for Rp2350OtaWriter {

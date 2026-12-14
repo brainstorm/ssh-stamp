@@ -5,9 +5,9 @@
 //! UART implementation for the RP2350.
 //!
 //! Provides [`BufferedUart`] — a software-buffered, async, full-duplex UART
-//! satisfying [`ssh_stamp::serial::BufferedSerial`]. Same shape as the ESP32
-//! port: a task owns the hardware and pumps two pipes, so the SSH bridge can
-//! poll TX and RX concurrently through `&self`.
+//! satisfying [`ssh_stamp::serial::BufferedSerial`]. A task owns the
+//! hardware and pumps two pipes, so the SSH bridge can poll TX and RX
+//! concurrently through `&self`.
 
 use core::future::Future;
 

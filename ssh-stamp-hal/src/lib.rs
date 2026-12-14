@@ -75,5 +75,5 @@ pub mod error;
 pub mod traits;
 
 pub use config::{BandMode, Parity, UartConfig, UartParams, WifiApConfigStatic};
-pub use error::{FlashError, HalError, HashError, UartError, WifiError};
+pub use error::{FlashError, HalError, HashError, NetworkError, UartError, WifiError};
 pub use traits::*;

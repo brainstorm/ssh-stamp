@@ -158,6 +158,18 @@ pub fn address_or_default(stored: Option<&StaticConfigV4>) -> Ipv4Cidr {
     stored.map_or(DEFAULT_ADDRESS, |s| s.address)
 }
 
+/// The static config a board falls back to when no DHCP server answers:
+/// [`DEFAULT_ADDRESS`], with no gateway and no resolver, since whatever is
+/// on the other end is on the same subnet.
+#[must_use]
+pub fn fallback_config() -> StaticConfigV4 {
+    StaticConfigV4 {
+        address: DEFAULT_ADDRESS,
+        gateway: None,
+        dns_servers: Default::default(),
+    }
+}
+
 /// The subnet mask for `cidr`, e.g. `255.255.255.0` for a `/24`.
 #[must_use]
 pub fn netmask(cidr: Ipv4Cidr) -> Ipv4Addr {

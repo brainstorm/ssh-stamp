@@ -2,205 +2,157 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! RNG for the RP2350, backed by the on-chip TRNG.
+//! Randomness for the RP2350: a `ChaCha20` DRBG seeded from the on-chip TRNG.
 //!
-//! The SSH host key and the first-boot secrets are minted through
-//! `getrandom`, so this has to be a real entropy source: the RP2350's TRNG
-//! block (ring oscillator, sampled and post-processed in hardware,
-//! `CryptoRng` in `embassy-rp`), never the plain `RoscRng` counter.
+//! `getrandom` is synchronous, but the TRNG is only usable asynchronously:
+//! embassy-rp's blocking read spins without yielding, which on a cooperative
+//! executor starves USB and the network. So the TRNG never serves requests
+//! directly. It seeds a `ChaCha20` DRBG at boot ([`seed`]) and stirs fresh
+//! output into it after every [`RESEED_AFTER`] bytes ([`reseed_task`]); the
+//! DRBG answers every request, synchronously and without running dry.
 //!
-//! # Why a pool instead of reading the TRNG directly
-//!
-//! `getrandom` is synchronous, so the obvious implementation calls
-//! `Trng::blocking_fill_bytes`. That hangs the firmware: embassy-rp's
-//! blocking path spins on the busy flag with no yield and no timeout, so on
-//! a cooperative executor a TRNG that has not warmed up starves every other
-//! task — USB and its log channel included, which is why the board looks
-//! dead rather than slow. The chip is worst at this right after power-on,
-//! when it repeatedly fails its autocorrelation test, and that is exactly
-//! when the first host key is generated.
-//!
-//! So [`entropy_task`] is the sole owner of the TRNG and reads it
-//! asynchronously into a pool, which synchronous callers drain. Bytes are
-//! raw TRNG output; an empty pool returns an error rather than blocking,
-//! because a failed handshake is recoverable and a wedged board is not.
-//!
-//! # Wiring this into `getrandom`
-//!
-//! getrandom 0.4 selects the `custom` backend per target via
-//! `--cfg getrandom_backend="custom"` (set in `.cargo/config.toml` for
-//! `thumbv8m.main-none-eabihf`) and links an `extern "Rust"` symbol that
-//! must be defined exactly once in the program. Defining it needs `unsafe`,
-//! so it lives in the port binary — where getrandom's own docs put it — and
-//! forwards to [`getrandom_fill_bytes`], keeping this crate
-//! `#![forbid(unsafe_code)]`.
+//! Until the first seed lands, [`fill_bytes`] fails rather than return
+//! anything predictable: a refused handshake is recoverable, a guessable
+//! host key is not.
 
 use core::cell::RefCell;
+use core::mem::MaybeUninit;
 
+use chacha20::ChaCha20Rng;
+use chacha20::rand_core::{Rng, SeedableRng};
 use embassy_rp::peripherals::TRNG;
 use embassy_rp::trng::Trng;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_time::{Duration, Timer, with_timeout};
-use log::{debug, info, warn};
+use embassy_sync::signal::Signal;
+use embassy_time::{Duration, with_timeout};
+use log::{debug, error, warn};
 use ssh_stamp_hal::HalError;
+use zeroize::Zeroizing;
 
-/// Bytes of TRNG output held ready for synchronous callers.
+/// Bytes of TRNG output per (re)seed: `ChaCha20`'s full 256-bit key.
+const SEED_LEN: usize = 32;
+
+/// DRBG output between reseeds.
 ///
-/// A host key needs 32, a key exchange a little more. This covers a burst of
-/// connections without the refill task having to keep up in real time.
-const POOL_BYTES: usize = 1024;
+/// Bounds how much output a leaked DRBG state could predict. An SSH
+/// handshake draws well under 1 KiB, so this reseeds every few dozen
+/// connections while costing the TRNG almost nothing.
+pub const RESEED_AFTER: usize = 64 * 1024;
 
-/// Bytes per refill attempt: exactly one TRNG generation (192 bits).
-///
-/// Asking for more makes one attempt span several generations, and since a
-/// timeout discards the whole attempt, a chip that is slow to warm up then
-/// never completes one — the pool stays empty while each try throws away its
-/// progress.
-const REFILL_CHUNK: usize = 24;
+/// How long one seed read may take. The TRNG answers in milliseconds; one
+/// that has not in this long is broken, and boot should say so rather than
+/// wait forever.
+const TRNG_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Ceiling for one TRNG read. Generous because the first generations after
-/// power-on are slow; waiting costs nothing in a background task.
-const TRNG_READ_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Entropy to bank before boot continues past [`prime_pool`].
-const PRIME_BYTES: usize = 256;
-
-/// Ceiling on that boot-time wait.
-const PRIME_TIMEOUT: Duration = Duration::from_secs(30);
-
-struct Pool {
-    buf: [u8; POOL_BYTES],
-    /// Number of valid bytes, stored at the front of `buf`.
-    len: usize,
+struct State {
+    rng: Option<ChaCha20Rng>,
+    since_reseed: usize,
 }
 
-impl Pool {
-    const fn new() -> Self {
-        Self {
-            buf: [0; POOL_BYTES],
-            len: 0,
-        }
-    }
+static STATE: Mutex<CriticalSectionRawMutex, RefCell<State>> = Mutex::new(RefCell::new(State {
+    rng: None,
+    since_reseed: 0,
+}));
 
-    /// Takes `out.len()` bytes, or nothing if the pool is short.
-    ///
-    /// All-or-nothing so a caller never receives a partly-random buffer,
-    /// which would be worse than a clean failure.
-    fn take(&mut self, out: &mut [u8]) -> bool {
-        if out.len() > self.len {
-            return false;
-        }
-        let start = self.len - out.len();
-        out.copy_from_slice(&self.buf[start..self.len]);
-        // Consumed bytes are cleared, not just unreferenced: this buffer
-        // holds key material until it is overwritten.
-        self.buf[start..self.len].fill(0);
-        self.len = start;
-        true
-    }
+/// Raised by [`fill_bytes`] once [`RESEED_AFTER`] bytes have been drawn.
+static RESEED: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
-    fn add(&mut self, bytes: &[u8]) -> usize {
-        let room = POOL_BYTES - self.len;
-        let n = room.min(bytes.len());
-        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
-        self.len += n;
-        n
-    }
+/// Seeds the DRBG from the TRNG. Call once at boot, before anything draws
+/// randomness, then hand the TRNG to [`reseed_task`].
+///
+/// # Errors
+///
+/// [`HalError::Rng`] if the TRNG gives nothing within its timeout. The DRBG
+/// then stays unseeded, so randomness fails closed until [`reseed_task`]
+/// manages a read.
+pub async fn seed(trng: &mut Trng<'static, TRNG>) -> Result<(), HalError> {
+    let fresh = read_trng(trng).await?;
+    mix(&fresh);
+    debug!("DRBG seeded from the TRNG");
+    Ok(())
 }
 
-static POOL: Mutex<CriticalSectionRawMutex, RefCell<Pool>> = Mutex::new(RefCell::new(Pool::new()));
-
-/// Keeps the entropy pool topped up. Spawn once, early.
-///
-/// Owns the TRNG for the lifetime of the program; nothing else may read it,
-/// because every other path into the chip is a blocking one.
+/// Owns the TRNG from boot on, reseeding the DRBG whenever it asks.
 #[embassy_executor::task]
-pub async fn entropy_task(mut trng: Trng<'static, TRNG>) -> ! {
-    let mut chunk = [0u8; REFILL_CHUNK];
+pub async fn reseed_task(mut trng: Trng<'static, TRNG>) -> ! {
     loop {
-        if POOL.lock(|p| POOL_BYTES - p.borrow().len) < REFILL_CHUNK {
-            Timer::after(Duration::from_millis(100)).await;
-            continue;
+        if is_seeded() {
+            RESEED.wait().await;
         }
-
-        if with_timeout(TRNG_READ_TIMEOUT, trng.fill_bytes(&mut chunk))
-            .await
-            .is_err()
-        {
-            warn!("TRNG read timed out; entropy pool is not refilling");
-            Timer::after(Duration::from_millis(500)).await;
-            continue;
+        match read_trng(&mut trng).await {
+            Ok(fresh) => {
+                mix(&fresh);
+                debug!("DRBG reseeded from the TRNG");
+            }
+            Err(_) => warn!("TRNG read timed out; retrying the reseed"),
         }
-
-        let level = POOL.lock(|p| {
-            let mut p = p.borrow_mut();
-            p.add(&chunk);
-            p.len
-        });
-        chunk.fill(0);
-        debug!("entropy pool at {level} bytes");
     }
 }
 
-/// Fill `buf` with entropy from the pool.
+/// Fills `buf` from the DRBG.
 ///
 /// # Errors
 ///
-/// Returns [`HalError::Rng`] if the pool does not currently hold enough
-/// bytes. Never blocks.
+/// [`HalError::Rng`] if the DRBG has never been seeded.
 pub fn fill_bytes(buf: &mut [u8]) -> Result<(), HalError> {
-    if POOL.lock(|p| p.borrow_mut().take(buf)) {
-        return Ok(());
+    let drawn = STATE.lock(|state| {
+        let mut state = state.borrow_mut();
+        let rng = state.rng.as_mut()?;
+        rng.fill_bytes(buf);
+        state.since_reseed = state.since_reseed.saturating_add(buf.len());
+        Some(state.since_reseed)
+    });
+    let Some(since_reseed) = drawn else {
+        // Loud, because a caller deep inside an SSH handshake simply drops
+        // the connection.
+        error!("randomness requested before the DRBG was seeded");
+        return Err(HalError::Rng);
+    };
+    if since_reseed >= RESEED_AFTER {
+        RESEED.signal(());
     }
-    // Loud, because a caller deep inside an SSH handshake simply drops the
-    // connection: silent failure looks like an unexplained reset from the
-    // client's side.
-    warn!(
-        "entropy pool short: {} bytes requested, {} available",
-        buf.len(),
-        pool_level()
-    );
-    Err(HalError::Rng)
+    Ok(())
 }
 
-/// Safe half of the `getrandom` custom backend.
-///
-/// The binary's `__getrandom_v03_custom` shim forwards here; see the module
-/// docs for why the split exists.
-///
-/// # Errors
-///
-/// Returns an error if the pool is short — see the module docs for why this
-/// fails instead of waiting.
-pub fn getrandom_fill_bytes(buf: &mut [u8]) -> Result<(), getrandom::Error> {
-    fill_bytes(buf).map_err(|_| getrandom::Error::UNEXPECTED)
-}
-
-/// Bytes currently available in the pool.
-#[must_use]
-pub fn pool_level() -> usize {
-    POOL.lock(|p| p.borrow().len)
-}
-
-/// Waits for the pool to bank [`PRIME_BYTES`], or [`PRIME_TIMEOUT`] to pass,
-/// reporting the outcome either way.
-///
-/// A key exchange needs more entropy than a single TRNG generation yields,
-/// so an SSH server started against a nearly-empty pool produces handshakes
-/// that die partway with nothing to show for it. Boot waits here instead.
-pub async fn prime_pool() {
-    let deadline = embassy_time::Instant::now() + PRIME_TIMEOUT;
-    loop {
-        let level = pool_level();
-        if level >= PRIME_BYTES {
-            info!("entropy pool ready ({level} bytes)");
-            return;
-        }
-        if embassy_time::Instant::now() >= deadline {
-            warn!("entropy pool only reached {level}/{PRIME_BYTES} bytes; SSH may fail");
-            return;
-        }
-        Timer::after(Duration::from_millis(200)).await;
+/// The `getrandom` backend, used by sunset for keys and key exchanges.
+#[getrandom::implementation::fill_uninit]
+fn fill_uninit(dest: &mut [MaybeUninit<u8>]) -> Result<(), getrandom::Error> {
+    let mut block = Zeroizing::new([0u8; 64]);
+    for chunk in dest.chunks_mut(block.len()) {
+        let random = &mut block[..chunk.len()];
+        fill_bytes(random).map_err(|_| getrandom::Error::UNEXPECTED)?;
+        chunk.write_copy_of_slice(random);
     }
+    Ok(())
+}
+
+fn is_seeded() -> bool {
+    STATE.lock(|state| state.borrow().rng.is_some())
+}
+
+async fn read_trng(trng: &mut Trng<'static, TRNG>) -> Result<Zeroizing<[u8; SEED_LEN]>, HalError> {
+    let mut fresh = Zeroizing::new([0u8; SEED_LEN]);
+    with_timeout(TRNG_TIMEOUT, trng.fill_bytes(&mut *fresh))
+        .await
+        .map_err(|_| HalError::Rng)?;
+    Ok(fresh)
+}
+
+/// Replaces the DRBG with one keyed on `fresh` XOR the old DRBG's output,
+/// so a reseed can only add entropy, never discard it.
+fn mix(fresh: &[u8; SEED_LEN]) {
+    STATE.lock(|state| {
+        let mut state = state.borrow_mut();
+        let mut key = Zeroizing::new(*fresh);
+        if let Some(rng) = state.rng.as_mut() {
+            let mut old = Zeroizing::new([0u8; SEED_LEN]);
+            rng.fill_bytes(&mut *old);
+            for (k, o) in key.iter_mut().zip(old.iter()) {
+                *k ^= o;
+            }
+        }
+        state.rng = Some(ChaCha20Rng::from_seed(*key));
+        state.since_reseed = 0;
+    });
 }

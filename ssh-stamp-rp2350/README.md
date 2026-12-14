@@ -28,10 +28,10 @@ cargo install elf2uf2-rs --locked
 
 ## Build and flash
 
-This port is not wired into the workspace's `xtask` runner yet (it only
-knows the ESP32 family so far), so build it with plain cargo. The
-`thumbv8m.main-none-eabihf` runner in `.cargo/config.toml` is probe-rs, so
-`cargo run` flashes and attaches over SWD:
+This port is not wired into the workspace's `xtask` runner yet, so build
+it with plain cargo. The `thumbv8m.main-none-eabihf` runner in
+`.cargo/config.toml` is probe-rs, so `cargo run` flashes and attaches over
+SWD:
 
 ```
 cargo build --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf
@@ -48,10 +48,10 @@ picocom /dev/ttyACM0        # any baud rate
 There is a deliberate 2-second pause after boot so the host has time to
 enumerate the port before the first log line.
 
-Without a probe, flash over BOOTSEL: hold BOOTSEL while plugging USB, then
-convert and copy. Note `elf2uf2-rs` may tag blocks with the RP2040 family
-ID, which the RP2350 bootloader rejects — `picotool load` avoids that
-entirely and is the safer path:
+Without a probe, flash over BOOTSEL: hold BOOTSEL while plugging USB (or
+send `b` on the log port of a running board), then load the ELF. Use
+`picotool`; `elf2uf2-rs` tags its blocks with the RP2040 family ID, which
+the RP2350 boot ROM rejects:
 
 ```
 picotool load -x target/thumbv8m.main-none-eabihf/release/ssh-stamp-rp2350
@@ -60,8 +60,7 @@ picotool load -x target/thumbv8m.main-none-eabihf/release/ssh-stamp-rp2350
 ## Pinout
 
 Pins live in the [`ssh-stamp-rp2350-boards`](../ssh-stamp-rp2350-boards)
-BSP crate — same arrangement as `ssh-stamp-esp32-boards`. Each PCB is one
-`boards/*.toml`, and `build.rs` generates the `take_uart_pins!`,
+BSP crate. Each PCB is one `boards/*.toml`, and `build.rs` generates the `take_uart_pins!`,
 `take_ethernet_pins!` and `select_board!` macros the binary uses; nothing
 here hard-codes a GPIO number. `cargo doc -p ssh-stamp-rp2350-boards
 --target thumbv8m.main-none-eabihf --features board-w6300-evb-pico2`
@@ -79,11 +78,10 @@ renders the generated board catalog on the crate's front page.
 | W6300 RSTn     | 22   | GPIO output, pulsed by the driver at init     |
 
 Adding another RP-based board means dropping in a TOML plus a
-`board-<name>` feature — no Rust changes. One difference from the ESP32
-BSP, documented in that crate: its macros hand back embassy-rp's concrete
-`PIN_n` singletons instead of erasing to `AnyPin`, because embassy-rp
-constrains UART pins with per-instance `TxPin`/`RxPin` traits that
-`AnyPin` does not implement.
+`board-<name>` feature — no Rust changes. The macros hand back embassy-rp's
+concrete `PIN_n` singletons instead of erasing to `AnyPin`, because
+embassy-rp constrains UART pins with per-instance `TxPin`/`RxPin` traits
+that `AnyPin` does not implement.
 
 ### Why PIO instead of hardware SPI
 
@@ -108,32 +106,29 @@ ever needs more.
 ```
 0x10000000  .vector_table
 0x10000114  .start_block      <- RP2350 IMAGE_DEF, must be in first 4 KiB
-0x10000128  .text / .rodata   (~465 KiB today)
+0x10000128  .text / .rodata   (~309 KiB today)
    ...
 0x103FF000  ssh-stamp config  <- 4 KiB, one erase sector
 0x10400000  end of declared 4 MiB
 ```
 
-`ssh_stamp::store` addresses the config at a fixed `CONFIG_OFFSET`
-(`0x9000`, an ESP partition convention) which on this chip would land in
-our own program text. `flash.rs` therefore exposes a *translating view*
-that remaps that window onto the top sector and rejects every access
-outside it, so a store bug cannot scribble on the firmware.
+`flash.rs` hands the config store the top sector through the shared
+`ssh_stamp::store::ConfigWindow`, which rejects every access outside it, so
+a store bug cannot scribble on the firmware.
 
 ## First boot
 
-There is no WiFi AP to fall back on: the address comes from DHCP, or from
-the static fallback (`192.168.4.1/24` unless built with
+The address comes from DHCP, or from the static fallback (`192.168.4.1/24` unless built with
 `SSH_STAMP_CONFIG_IPV4_ADDRESS`) when nothing answers. Once provisioned,
 `SSH_STAMP_IPV4` pins a static address and skips DHCP; see
 [USING.md](../docs/USING.md).
 
-1. `cargo xtask run w6300-evb-pico2`, watch USB CDC for `W6300: IPv4 <addr>`.
+1. Flash (see above) and watch the USB log for `W6300: IPv4 <addr>`.
 2. `ssh -o SendEnv=SSH_STAMP_PUBKEY root@<addr>` with `SSH_STAMP_PUBKEY`
    set to your public key. The host key fingerprint is printed at boot;
    compare it on first connect.
 
-The MAC is minted from the TRNG on first boot and persisted with the rest
+The MAC is drawn at random on first boot and persisted with the rest
 of the config, so it is stable across reboots.
 
 ## What is actually verified
@@ -143,9 +138,10 @@ On a real W6300-EVB-Pico2:
 - The W6300 answers over PIO SPI at 8 MHz (`VERSION=0x11`), the PHY
   reports link, and DHCP hands out an address.
 - SSH in over that address, with the UART bridged to the session.
-- Entropy comes from the RP2350 TRNG (`CryptoRng`), not the ROSC counter —
-  it generates the SSH host key, and the key survives reboots along with
-  the rest of the config in the top flash sector.
+- Randomness comes from a ChaCha20 DRBG seeded and periodically reseeded
+  from the RP2350 TRNG, not the ROSC counter. It generates the SSH host
+  key, and the key survives reboots along with the rest of the config in
+  the top flash sector.
 - The static fallback takes over when no DHCP server answers, so a board
   cabled straight to a laptop is still reachable.
 
@@ -155,7 +151,7 @@ And at build time:
   at `-D warnings`.
 - `.start_block` lands at `0x10000114`, inside the first 4 KiB where the
   boot ROM looks for it (`readelf -S`).
-- Image ends around `0x10071000`, far below the config sector.
+- Image ends around `0x1004D500`, far below the config sector.
 
 ## What is not
 
@@ -167,9 +163,9 @@ And at build time:
 - The W6300 driver disables the MAC address filter (upstream found DHCP
   fails with it on), so the MCU sees all bus traffic and filters in
   software. Expect more interrupt load on a busy LAN than a W5500 would.
-- **OTA is not implemented.** Staging would be easy; *activating* is not,
-  since the boot ROM selects images from a partition table this port does
-  not define. Every `OtaActions` method refuses rather than accepting an
-  upload that could never boot. Reflash over USB or SWD.
+- **OTA is not implemented.** Booting a new image needs a bootloader jump
+  or the boot ROM's trial-boot calls, and both need `unsafe`, which the
+  workspace forbids. Every `OtaActions` method refuses rather than
+  accepting an upload that could never boot. Reflash over USB or SWD.
 - The `embassy-net-wiznet` driver is still vendored (`vendor/`) pending the
   upstream fixes described there.

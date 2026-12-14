@@ -8,9 +8,8 @@
 //! W6300 Ethernet (DHCP) → [`ssh_stamp::app::run_app`].
 //!
 //! Logs go out over the Pico 2's built-in USB as a CDC serial port
-//! (`/dev/ttyACM0`), so no debug probe or TTL adapter is needed. That
-//! matters here: with no `WiFi` AP to fall back on, USB is the only way to
-//! see why the network did not come up.
+//! (`/dev/ttyACM0`), so no debug probe or TTL adapter is needed to see why
+//! the network did not come up.
 
 #![no_std]
 #![no_main]
@@ -42,15 +41,11 @@ use ssh_stamp_rp2350_boards::Board;
 use static_cell::{ConstStaticCell, StaticCell};
 use sunset_async::SunsetMutex;
 
-/// sunset, ed25519-dalek and the executor all pull in `alloc`.
+/// The heap sunset and the executor allocate from.
 ///
-/// `linked_list_allocator` rather than `embedded-alloc`'s `LlffHeap` (the
-/// same first-fit allocator behind a critical section): only this one can be
-/// handed its memory without `unsafe`, through
-/// [`init_from_slice`](linked_list_allocator::Heap::init_from_slice), and the
-/// workspace forbids `unsafe_code`. Its lock is a spinlock, which is fine
-/// while nothing allocates from an interrupt handler — none of the handlers
-/// bound in [`Irqs`] do.
+/// `linked_list_allocator` because it takes its memory without `unsafe`
+/// ([`init_from_slice`](linked_list_allocator::Heap::init_from_slice)). Its
+/// spinlock is fine as long as no interrupt handler allocates, and none do.
 #[global_allocator]
 static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
 const HEAP_SIZE: usize = 64 * 1024;
@@ -67,42 +62,29 @@ bind_interrupts!(struct Irqs {
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
 });
 
-/// Liveness beacon: blinks the onboard LED and logs a counter.
-///
-/// Two jobs. The LED shows the executor is still scheduling even when the
-/// USB log is unreadable, which is the difference between "wedged" and
-/// "waiting". The log line repeats forever, so a host that attaches late
-/// still sees output — the boot banner alone is missed by anyone who does
-/// not have the port open within the first couple of seconds.
+/// Liveness beacon: blinks the onboard LED and logs a counter, so a stalled
+/// executor is visible even when the boot log was missed.
 #[embassy_executor::task]
 async fn heartbeat_task(mut led: Output<'static>) {
     let mut n: u32 = 0;
     loop {
         led.toggle();
-        // The LED is the point; logging every tick just floods the console.
         debug!("alive {n}");
         n = n.wrapping_add(1);
         Timer::after_secs(2).await;
     }
 }
 
-/// Reboots into the ROM bootloader when the host sends `b`.
-///
-/// The RP2350 has no reset line exposed over USB, so reflashing otherwise
-/// means physically holding BOOTSEL while power-cycling. During bring-up
-/// that is the slowest step in the loop by a wide margin. `reset_to_usb_boot`
-/// is the same call `picotool reboot -f -u` relies on.
-///
-/// Only reachable by whoever already has the USB cable, which is the same
-/// person who could press the button.
+/// Reboots into the ROM bootloader when the host sends `b`, so reflashing
+/// needs no button press. Open the port with echo off: a terminal that
+/// echoes the log back sends the `b` in "booting".
 struct BootselOnB;
 
 impl embassy_usb_logger::ReceiverHandler for BootselOnB {
     async fn handle_data(&self, data: &[u8]) {
         if data.contains(&b'b') {
             info!("host asked for BOOTSEL, rebooting into the bootloader");
-            // Give the line a moment to reach the host before the USB
-            // device disappears.
+            // Let the line reach the host before USB disappears.
             Timer::after_millis(100).await;
             embassy_rp::rom_data::reset_to_usb_boot(0, 0);
         }
@@ -126,38 +108,26 @@ async fn logger_task(driver: UsbDriver<'static, USB>) {
 async fn main(spawner: Spawner) -> ! {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
 
-    // Before any allocation. `take` panics if called twice, so the heap
-    // memory cannot be handed out a second time.
+    // Before any allocation.
     HEAP.lock().init_from_slice(HEAP_MEM.take());
 
     spawner.spawn(logger_task(UsbDriver::new(p.USB, Irqs)).expect("logger task spawn failed"));
-    // Give the host a moment to enumerate the CDC port, otherwise the
-    // early boot lines are lost.
+    // Let the host enumerate the CDC port before the first log line.
     Timer::after_secs(2).await;
     info!("ssh-stamp rp2350: booting (W6300-EVB-Pico2)");
 
-    // GPIO25 is the Pico 2's onboard LED and is not otherwise claimed by
-    // this board (UART uses 0/1, the W6300 uses 15-19 and 22).
+    // GPIO25: the Pico 2's onboard LED.
     spawner.spawn(heartbeat_task(Output::new(p.PIN_25, Level::Low)).expect("heartbeat spawn"));
 
-    // A longer inverter chain than the default `One`: the ring oscillator
-    // runs slower but jitters more per sample, which is what the hardware
-    // autocorrelation test wants. At the default this board failed that test
-    // constantly, and each failure costs a soft reset and re-init, so
-    // measured throughput was ~2.4 bytes/second — unusable for SSH.
+    // A longer inverter chain than the default: at `One` this board kept
+    // failing the TRNG's autocorrelation test, down to ~2.4 bytes/second.
     let mut trng_config = trng::Config::default();
     trng_config.inverter_chain_length = trng::InverterChainLength::Four;
-    let trng = Trng::new(p.TRNG, Irqs, trng_config);
-
-    // The pool task is the TRNG's only owner, from here to power-off: every
-    // other path into embassy-rp's driver blocks without yielding, which on
-    // a cooperative executor starves USB along with everything else. See
-    // `rng`'s module docs.
-    spawner.spawn(rng::entropy_task(trng).expect("entropy task spawn failed"));
-
-    // Bank entropy before anything can consume it, so the host key and the
-    // first key exchange are not drawn from a nearly-empty pool.
-    rng::prime_pool().await;
+    let mut trng = Trng::new(p.TRNG, Irqs, trng_config);
+    if rng::seed(&mut trng).await.is_err() {
+        error!("TRNG gave no seed; randomness stays unavailable until it does");
+    }
+    spawner.spawn(rng::reseed_task(trng).expect("reseed task spawn failed"));
 
     let mut seed_bytes = [0u8; 8];
     if rng::fill_bytes(&mut seed_bytes).is_err() {
@@ -242,12 +212,8 @@ async fn main(spawner: Spawner) -> ! {
         app::print_hostkey_fingerprint(&guard.hostkey);
     }
 
-    // The persisted MAC, not the one just generated. `mac` is only the
-    // first-boot default handed to `load_or_create`; on every later boot the
-    // stored value is what the config holds, and using the generated one
-    // would give the board a different address on each power cycle —
-    // churning ARP entries and DHCP leases for no reason. It also keeps the
-    // address stable when the TRNG comes up cold and the default is zeros.
+    // The persisted MAC: `mac` above is only the first-boot default, and
+    // using it would change the board's address on every power cycle.
     let (stored_mac, ipv4_static) = {
         let c = config.lock().await;
         (c.mac, c.ipv4_static.clone())
@@ -270,40 +236,13 @@ async fn main(spawner: Spawner) -> ! {
     platform.reset();
 }
 
-/// The `getrandom` backend.
-///
-/// getrandom picks its entropy backend by cfg rather than by cargo feature:
-/// this target is built with `--cfg getrandom_backend="extern_impl"` (see
-/// `.cargo/config.toml`), the same safe backend the ESP32 port uses, which
-/// links this function. It must be defined exactly once in the whole
-/// program, so it lives in the binary and forwards to the pool that
-/// [`entropy_task`] keeps filled from the TRNG.
-///
-/// This is what feeds the SSH host key, so it must be a real entropy
-/// source, never a stub.
-#[getrandom::implementation::fill_uninit]
-fn fill_uninit(dest: &mut [core::mem::MaybeUninit<u8>]) -> Result<(), getrandom::Error> {
-    // The pool fills initialised bytes, so go through a block that is wiped
-    // on drop rather than leaving key material on the stack.
-    let mut block = zeroize::Zeroizing::new([0u8; 64]);
-    for chunk in dest.chunks_mut(block.len()) {
-        let random = &mut block[..chunk.len()];
-        ssh_stamp_rp2350::rng_fill_bytes(random)?;
-        chunk.write_copy_of_slice(random);
-    }
-    Ok(())
-}
-
 /// Mint a locally-administered MAC.
 ///
-/// The W6300 has no MAC in eFuse, so the first boot draws one from the
-/// entropy pool and `store` persists it alongside the rest of the config;
-/// later boots load that value and never reach this default.
+/// The W6300 has no MAC of its own, so the first boot draws a random one,
+/// which `store` persists. Without a seeded RNG it falls back to zeros, still
+/// a valid locally administered address.
 fn mac_address() -> [u8; 6] {
     let mut mac = [0u8; 6];
-    // A zero MAC from an exhausted pool is still a working (if unlovely)
-    // locally-administered address, and only ever reaches flash on a first
-    // boot that already logged the shortfall.
     if rng::fill_bytes(&mut mac).is_err() {
         error!("no entropy for a MAC address");
     }
@@ -312,17 +251,9 @@ fn mac_address() -> [u8; 6] {
     mac
 }
 
+/// Reset on panic. No logging: the panic may have happened inside the
+/// logger's critical section, and logging again from here would deadlock.
 #[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    // Reset rather than spin: a silent `loop {}` is indistinguishable from a
-    // hang, since USB stays enumerated when a device merely goes quiet. A
-    // reboot is at least something the host can see.
-    //
-    // Deliberately does not log. The logger writes through a pipe guarded by
-    // `critical_section`, which is not reentrant: if the panic happened
-    // while that guard was held, logging from here deadlocks — the one
-    // outcome a panic handler must not produce. Send `b` on the USB console
-    // to drop into BOOTSEL if a boot loop needs interrupting.
-    let _ = info;
+fn panic(_: &core::panic::PanicInfo) -> ! {
     cortex_m::peripheral::SCB::sys_reset()
 }

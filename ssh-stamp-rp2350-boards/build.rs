@@ -4,10 +4,10 @@
 
 //! Build script for ssh-stamp-rp2350-boards.
 //!
-//! Same contract as `ssh-stamp-esp32-boards`: read `boards/*.toml` and
-//! generate `OUT_DIR/boards_gen.rs` and `OUT_DIR/board_catalog.md`. Everything that is not RP2350-specific
-//! lives in `ssh-stamp-board-codegen`; this file declares only the pin
-//! spelling, the `[ethernet]` table and the `take_ethernet_pins!` macro.
+//! Reads `boards/*.toml` and generates `OUT_DIR/boards_gen.rs` and
+//! `OUT_DIR/board_catalog.md`. Everything that is not RP2350-specific lives
+//! in `ssh-stamp-board-codegen`; this file declares only the pin spelling,
+//! the `[ethernet]` table and the `take_ethernet_pins!` macro.
 //!
 //! Adding a board = add a `boards/{name}.toml` file + a `board-{name}`
 //! feature in `Cargo.toml`. No `.rs` file, no macro editing.
@@ -18,8 +18,7 @@ use board_codegen::{
 };
 use serde::Deserialize;
 
-/// Unlike the ESP32 BSP, the pin macros expand to the *concrete*
-/// `peripherals.PIN_n` fields rather than erasing to `AnyPin`: embassy-rp
+/// The pin macros expand to the *concrete* `peripherals.PIN_n` fields rather than erasing to `AnyPin`: embassy-rp
 /// constrains UART pins with per-instance `TxPin`/`RxPin` traits that
 /// `AnyPin` does not implement.
 const TARGET: Target = Target {

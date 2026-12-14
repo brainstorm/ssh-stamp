@@ -20,10 +20,17 @@ use crate::config::{SSHStampConfig, UartPins};
 use sunset::sshwire::{self, OwnOrBorrow};
 use sunset_sshwire_derive::{SSHDecode, SSHEncode};
 
-// TODO: [Nice to have] Read the right partition and write there instead of hardcoding offset and size.
+pub use crate::config_window::{ConfigWindow, WindowError};
+
 pub const CONFIG_VERSION_SIZE: usize = 4;
 pub const CONFIG_HASH_SIZE: usize = 32;
+/// Size of the config area: one 4 KiB erase sector.
 pub const CONFIG_AREA_SIZE: usize = 4096;
+/// Logical start of the config area, as the store addresses it.
+///
+/// Ports whose flash layout reserves this range (the ESP32 partition table
+/// does) hand their flash over as is. Any other port wraps it in a
+/// [`ConfigWindow`] pointing at its real config sector.
 pub const CONFIG_OFFSET: usize = 0x9000;
 
 // SSHConfig::CURRENT_VERSION must be bumped if any of this struct
