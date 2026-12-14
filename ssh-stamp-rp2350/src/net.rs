@@ -46,8 +46,12 @@ use ssh_stamp::ipv4;
 use ssh_stamp_hal::{HalError, NetworkProviderHal, WifiError};
 use static_cell::StaticCell;
 
-/// SPI clock for the W6300. Conservative for first bring-up; the part is
-/// rated far higher on single SPI, so raise it once a link is confirmed.
+/// SPI clock for the W6300.
+///
+/// The limit is the PIO SPI program, not the chip: it samples MISO too soon
+/// after SCK falls, and on this board reads start flipping bits between 15
+/// and 15.5 MHz while `VERSIONR` still reads correctly. 8 MHz leaves about
+/// twice that margin and is far more than an SSH session needs.
 pub const W6300_SPI_CLK_HZ: u32 = 8_000_000;
 
 /// How long to wait for the PHY to report a link before giving up.

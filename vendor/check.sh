@@ -19,7 +19,7 @@ cd "$(dirname "$0")"
 
 # name  version  files allowed to differ (space separated)
 CRATES=(
-  "embassy-net-wiznet 0.3.0 src/device.rs"
+  "embassy-net-wiznet 0.3.0 src/device.rs src/chip/w6300.rs"
 )
 
 work=$(mktemp -d)

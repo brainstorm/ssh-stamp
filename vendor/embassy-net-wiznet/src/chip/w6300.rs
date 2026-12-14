@@ -51,11 +51,10 @@ impl super::SealedChip for W6300 {
     // Sn_IRCLR (Sn_IR Clear Register)
     const SOCKET_INTR_CLR: Self::Address = (RegisterBlock::Socket0, 0x0028);
 
-    // MACRAW mode. See Page 57 of https://docs.wiznet.io/pdf-viewer?file=%2Fassets%2Ffiles%2F20251204_W6300_DS_V101E-4f4cd2e75de8d76f51a741f6a492ea01.pdf
-    // Note: Bit 7 is MAC filter. On the W5500 this is normally turned ON however the W6300 will not successfully retrieve an IP address with this enabled. Disabling for now and will have live with the extra noise.
-    const SOCKET_MODE_VALUE: u8 = 0b0000_0111;
+    // MACRAW mode with MAC filtering. See Page 57 of https://docs.wiznet.io/pdf-viewer?file=%2Fassets%2Ffiles%2F20251204_W6300_DS_V101E-4f4cd2e75de8d76f51a741f6a492ea01.pdf
+    const SOCKET_MODE_VALUE: u8 = 0b1000_0111;
 
-    const BUF_SIZE: u16 = 0x1000;
+    const BUF_SIZE: u16 = 0x4000;
     const AUTO_WRAP: bool = true;
 
     fn rx_addr(addr: u16) -> Self::Address {
