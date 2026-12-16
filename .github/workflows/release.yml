@@ -54,6 +54,12 @@ on:
 permissions:
   contents: read
 
+# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
+# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
+# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-11-16
+
 jobs:
   generate-sbom:
     name: Generate SBOM
@@ -91,7 +97,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
 
       # `BOARDS` in xtask/src/board.rs is the single source of truth: adding a
       # board there is enough to release it, with no edit to this workflow.
@@ -128,7 +134,7 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: ${{ matrix.board.triple }}
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
           components: rust-src
 
       - name: Setup Rust toolchain for Xtensa
@@ -224,7 +230,7 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
 
       - name: Authenticate with crates.io
         id: auth
