@@ -24,6 +24,7 @@
 
 pub mod flash;
 pub mod net;
+pub mod pio_spi;
 pub mod platform;
 pub mod rng;
 pub mod uart;

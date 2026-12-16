@@ -94,10 +94,27 @@ SPI on arbitrary pins; the hardware block cannot, short of rewiring.
 The board's headline feature is quad SPI (>80 Mbps). `embassy-net-wiznet`
 0.3 implements the W6300 in **single-SPI mode only** — quad support is
 [embassy-rs/embassy#4662] (PR #5809), still open. So IO2/IO3 stay
-unconfigured and the bus runs single-bit at 8 MHz. That is a throughput
-ceiling, not a correctness problem: an SSH terminal bridge needs kilobits.
-Raising `W6300_SPI_CLK_HZ` in `net.rs` is the first easy win if the link
-ever needs more.
+unconfigured and the bus runs single-bit at 37.5 MHz, about 15 Mbit/s
+each way. An SSH terminal bridge needs kilobits.
+
+### Why our own PIO SPI program
+
+embassy-rp's generic PIO SPI reads MISO half an SCK period after the W6300
+starts driving it, through the GPIO input synchroniser, with slow SCK
+edges. On this board that breaks between 15 and 15.5 MHz: `VERSIONR`
+still reads `0x11`, but longer reads come back corrupted.
+`src/pio_spi.rs` samples on the falling edge that ends each bit, a full
+period after the chip drives it (as WIZnet's own driver does), skips the
+synchroniser and drives SCK hard. It runs at 37.5 MHz with no errors.
+
+Measured on this board, cabled straight to a laptop, with ICMP echoes of
+1472 bytes:
+
+| Bus | SPI clock | Echo throughput, each way |
+|---|---|---|
+| embassy-rp generic PIO SPI | 8 MHz | 3.5 Mbit/s |
+| embassy-rp generic PIO SPI | 18.75 MHz | fails init (`VERSION=0x08`) |
+| `pio_spi` | 37.5 MHz | 14.8 Mbit/s, 0 lost in 75,000 |
 
 [embassy-rs/embassy#4662]: https://github.com/embassy-rs/embassy/issues/4662
 
@@ -135,7 +152,7 @@ of the config, so it is stable across reboots.
 
 On a real W6300-EVB-Pico2:
 
-- The W6300 answers over PIO SPI at 8 MHz (`VERSION=0x11`), the PHY
+- The W6300 answers over PIO SPI at 37.5 MHz (`VERSION=0x11`), the PHY
   reports link, and DHCP hands out an address.
 - SSH in over that address, with the UART bridged to the session.
 - Randomness comes from a ChaCha20 DRBG seeded and periodically reseeded
@@ -155,17 +172,11 @@ And at build time:
 
 ## What is not
 
-- **8 MHz is where the SPI clock was left, not where it has to stay.** It
-  was conservative for bring-up and has not been pushed since. If a raised
-  clock breaks the driver's `VERSIONR` check you will see
-  `W6300 init failed` at init; back it off.
 - **Quad SPI is unused.** Single-bit only, for the upstream reason above.
-- The W6300 driver disables the MAC address filter (upstream found DHCP
-  fails with it on), so the MCU sees all bus traffic and filters in
-  software. Expect more interrupt load on a busy LAN than a W5500 would.
 - **OTA is not implemented.** Booting a new image needs a bootloader jump
   or the boot ROM's trial-boot calls, and both need `unsafe`, which the
   workspace forbids. Every `OtaActions` method refuses rather than
   accepting an upload that could never boot. Reflash over USB or SWD.
-- The `embassy-net-wiznet` driver is still vendored (`vendor/`) pending the
-  upstream fixes described there.
+- The `embassy-net-wiznet` driver is vendored (`vendor/`): its fixes are
+  merged upstream, but the release carrying them needs the xarxa-based
+  `embassy-net`, which ssh-stamp has not been ported to yet.

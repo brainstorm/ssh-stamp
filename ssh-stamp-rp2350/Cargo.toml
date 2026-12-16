@@ -46,6 +46,8 @@ embassy-rp = { version = "0.10", features = [
 ] }
 
 embedded-hal-async = "1"
+# PIO clock divider type, as embassy-rp names it.
+fixed = "1"
 embedded-hal-bus = { version = "0.3", features = ["async"] }
 embedded-io-async = { workspace = true }
 embedded-storage = { workspace = true }

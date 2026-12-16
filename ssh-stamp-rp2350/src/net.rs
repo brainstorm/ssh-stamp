@@ -11,17 +11,17 @@
 //! The RP2350's SPI0 function map wants `(16, 17, 18, 19) = (RX, CSn, SCK,
 //! TX)` — SCK and the data lines do not line up, so the hardware block
 //! cannot drive this board without rewiring. A PIO state machine can put
-//! SPI on arbitrary pins, so that is what we use (`embassy_rp`'s stock
-//! `pio_programs::spi`).
+//! SPI on arbitrary pins, so that is what we use: [`crate::pio_spi`], not
+//! `embassy_rp`'s generic `pio_programs::spi`, which samples too early to
+//! run this chip above 15 MHz.
 //!
 //! # Why single SPI, not QSPI
 //!
 //! The board's selling point is quad SPI (IO2/IO3 on GPIO20/21, >80 Mbps).
 //! `embassy-net-wiznet` 0.3 is single-SPI only for the W6300 — quad support
 //! is embassy-rs/embassy#4662, still open. IO2/IO3 are therefore left
-//! unconfigured and we run single-bit at [`W6300_SPI_CLK_HZ`]. This is a
-//! throughput ceiling, not a correctness problem: an SSH terminal bridge
-//! needs kilobits, not megabits.
+//! unconfigured and we run single-bit at [`W6300_SPI_CLK_HZ`], which tops
+//! out around 15 Mbit/s each way. An SSH terminal bridge needs kilobits.
 //!
 //! # Why the driver is vendored
 //!
@@ -30,14 +30,13 @@
 //! framing on this board. The patch is a single file, checked against the
 //! release in CI; `vendor/README.md` describes it and how to retire it.
 
+use crate::pio_spi::W6300PioSpi;
 use embassy_executor::Spawner;
 use embassy_net::{Config as NetConfig, ConfigV4, Stack, StackResources, StaticConfigV4};
 use embassy_net_wiznet::chip::W6300;
 use embassy_net_wiznet::{Device, Runner, State};
 use embassy_rp::gpio::{Input, Output};
 use embassy_rp::peripherals::PIO0;
-use embassy_rp::pio_programs::spi::Spi as PioSpi;
-use embassy_rp::spi::{Async, Config as SpiConfig, Phase, Polarity};
 use embassy_time::{Delay, Duration, Timer, with_timeout};
 use embedded_hal_async::spi::{Operation, SpiDevice};
 use embedded_hal_bus::spi::ExclusiveDevice;
@@ -47,13 +46,14 @@ use ssh_stamp::json::Mac;
 use ssh_stamp_hal::{HalError, NetworkError, NetworkProviderHal};
 use static_cell::StaticCell;
 
-/// SPI clock for the W6300.
+/// Upper bound for the W6300 SPI clock.
 ///
-/// The limit is the PIO SPI program, not the chip: it samples MISO too soon
-/// after SCK falls, and on this board reads start flipping bits between 15
-/// and 15.5 MHz while `VERSIONR` still reads correctly. 8 MHz leaves about
-/// twice that margin and is far more than an SSH session needs.
-pub const W6300_SPI_CLK_HZ: u32 = 8_000_000;
+/// 37.5 MHz is the fastest [`W6300PioSpi`] runs from a 150 MHz system clock
+/// (one PIO cycle per quarter bit), half the chip's 75 MHz rating. Read
+/// timing has margin to spare there: MISO is sampled a full SCK period after
+/// the chip drives it. embassy-rp's generic PIO SPI fails above 15 MHz on
+/// this board; see [`crate::pio_spi`].
+pub const W6300_SPI_CLK_HZ: u32 = 37_500_000;
 
 /// How long to wait for the PHY to report a link before giving up.
 ///
@@ -137,7 +137,7 @@ async fn probe_w6300<SPI: SpiDevice>(spi: &mut SPI) {
 
 /// Concrete SPI device handed to the `WIZnet` driver: the PIO bus plus a
 /// manually toggled CS.
-pub type W6300Spi = ExclusiveDevice<PioSpi<'static, PIO0, 0, Async>, Output<'static>, Delay>;
+pub type W6300Spi = ExclusiveDevice<W6300PioSpi<'static, PIO0, 0>, Output<'static>, Delay>;
 
 type W6300Runner = Runner<'static, W6300, W6300Spi, Input<'static>, Output<'static>>;
 
@@ -145,16 +145,6 @@ type W6300Runner = Runner<'static, W6300, W6300Spi, Input<'static>, Output<'stat
 /// and keeps RAM use modest.
 static ETH_STATE: StaticCell<State<2, 2>> = StaticCell::new();
 static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
-
-/// SPI config the W6300 expects: mode 0, MSB first.
-#[must_use]
-pub fn spi_config() -> SpiConfig {
-    let mut cfg = SpiConfig::default();
-    cfg.frequency = W6300_SPI_CLK_HZ;
-    cfg.phase = Phase::CaptureOnFirstTransition;
-    cfg.polarity = Polarity::IdleLow;
-    cfg
-}
 
 /// Pumps the `WIZnet` driver: `MACRAW` frames in and out of the chip.
 #[embassy_executor::task]
@@ -212,7 +202,11 @@ impl NetworkProviderHal for W6300Ethernet {
         // `bring_up` may only run once: the hardware is moved into the driver.
         let (mut spi, int, reset) = self.parts.take().ok_or_else(init_failed)?;
 
-        info!("W6300: MAC {}, SPI {W6300_SPI_CLK_HZ} Hz", Mac(self.mac));
+        info!(
+            "W6300: MAC {}, SPI {} Hz",
+            Mac(self.mac),
+            spi.bus().sck_hz()
+        );
         probe_w6300(&mut spi).await;
 
         let state = ETH_STATE.init(State::<2, 2>::new());

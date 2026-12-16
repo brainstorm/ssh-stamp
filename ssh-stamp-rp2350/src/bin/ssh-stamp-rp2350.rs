@@ -21,7 +21,6 @@ use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
 use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, PIO0, TRNG, UART0, USB};
 use embassy_rp::pio::{InterruptHandler as PioInterruptHandler, Pio};
-use embassy_rp::pio_programs::spi::Spi as PioSpi;
 use embassy_rp::trng::{InterruptHandler as TrngInterruptHandler, Trng};
 use embassy_rp::uart::{BufferedInterruptHandler, BufferedUart as RpBufferedUart};
 use embassy_rp::usb::{Driver as UsbDriver, InterruptHandler as UsbInterruptHandler};
@@ -34,6 +33,7 @@ use ssh_stamp::config::{SSHStampConfig, UartPins};
 use ssh_stamp::platform::PlatformServices;
 use ssh_stamp::{app, store};
 use ssh_stamp_hal::NetworkProviderHal;
+use ssh_stamp_rp2350::pio_spi::W6300PioSpi;
 use ssh_stamp_rp2350::{
     BufferedUart, Rp2350Platform, UART_BUF, W6300Ethernet, flash, net, rng, uart_task,
 };
@@ -189,16 +189,15 @@ async fn main(spawner: Spawner) -> ! {
         ssh_stamp_rp2350_boards::take_ethernet_pins!(p);
 
     let mut pio = Pio::new(p.PIO0, Irqs);
-    let spi_bus = PioSpi::new(
+    let spi_bus = W6300PioSpi::new(
         &mut pio.common,
         pio.sm0,
         sck_pin,
         io0_pin,
         io1_pin,
-        p.DMA_CH0,
-        p.DMA_CH1,
-        Irqs,
-        net::spi_config(),
+        dma::Channel::new(p.DMA_CH0, Irqs),
+        dma::Channel::new(p.DMA_CH1, Irqs),
+        net::W6300_SPI_CLK_HZ,
     );
     let cs = Output::new(cs_pin, Level::High);
     let spi = ExclusiveDevice::new(spi_bus, cs, Delay).expect("CS pin accepted");
