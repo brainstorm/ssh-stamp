@@ -70,30 +70,18 @@ impl super::SealedChip for W6300 {
         address: Self::Address,
         data: &mut [u8],
     ) -> Result<(), SPI::Error> {
-        let instruction_phase = [address.0 as u8];
-        let address_phase = address.1.to_be_bytes();
-        let dummy_phase = [0u8];
-        let operations = &mut [
-            Operation::Write(&instruction_phase),
-            Operation::Write(&address_phase),
-            Operation::Write(&dummy_phase),
-            Operation::TransferInPlace(data),
-        ];
-        spi.transaction(operations).await
+        let [addr_hi, addr_lo] = address.1.to_be_bytes();
+        // Instruction, address and dummy phases.
+        let header = [address.0 as u8, addr_hi, addr_lo, 0];
+        spi.transaction(&mut [Operation::Write(&header), Operation::Read(data)])
+            .await
     }
 
     async fn bus_write<SPI: SpiDevice>(spi: &mut SPI, address: Self::Address, data: &[u8]) -> Result<(), SPI::Error> {
-        // Set the Write Access Bit
-        let instruction_phase = [(address.0 as u8) | 0b0010_0000];
-        let address_phase = address.1.to_be_bytes();
-        let dummy_phase = [0u8];
-
-        let operations = &mut [
-            Operation::Write(&instruction_phase),
-            Operation::Write(&address_phase),
-            Operation::Write(&dummy_phase),
-            Operation::Write(data),
-        ];
-        spi.transaction(operations).await
+        let [addr_hi, addr_lo] = address.1.to_be_bytes();
+        // Instruction (with the Write Access Bit set), address and dummy phases.
+        let header = [(address.0 as u8) | 0b0010_0000, addr_hi, addr_lo, 0];
+        spi.transaction(&mut [Operation::Write(&header), Operation::Write(data)])
+            .await
     }
 }

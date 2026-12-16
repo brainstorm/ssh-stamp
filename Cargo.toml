@@ -234,25 +234,12 @@ sftp-ota = ["ssh-stamp-ota/sftp"]
 can = ["dep:embedded-can"]
 mem-probe = []
 
-# Hardened embassy-net-wiznet 0.3.0, vendored under vendor/ (see the README
-# there for the delta and how to retire it).
-#
-# `read_frame` trusts the 2-byte length the chip puts in front of each
-# received frame: it computes `len - 2` (underflow panic with this
-# workspace's `overflow-checks = true`) and then slices the caller's buffer
-# to that length (out-of-range panic regardless). Either one kills the
-# firmware on a malformed length, which is not something a networked device
-# may do — and on the W6300 the driver disables MAC filtering, so every
-# frame on the wire reaches that code.
-#
-# `write_frame` additionally spins forever if the chip never reports free
-# TX space, wedging the driver task.
-#
-# In-tree rather than a git dependency because patching one crate out of
-# embassy's monorepo pulls its sibling path deps from git too: that drags in
-# a second `embassy-time-driver`, and cargo refuses two packages claiming
-# the same `links = "embassy-time"` as embassy-rp's.
-#
-# Drop this once a release carries both fixes.
+# embassy-net-wiznet 0.3.0 with embassy main's driver fixes backported,
+# vendored under vendor/ (see the README there for what and why). Without
+# them a malformed frame size header panics or desynchronises RX for good,
+# `write_frame` can starve the executor, and the W6300 runs unfiltered with
+# 4 KiB buffers. The next release needs the unreleased xarxa-based
+# embassy-net, and a git dependency on main only resolves when the whole
+# embassy time/sync family is patched too; vendor/README.md has the exit plan.
 [patch.crates-io]
 embassy-net-wiznet = { path = "vendor/embassy-net-wiznet" }
