@@ -63,7 +63,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           ldproxy: false
-          version: 1.96.0
+          version: 1.100.0
 
       - name: Build
         run: cargo xtask ${{ matrix.target.name }} build --release

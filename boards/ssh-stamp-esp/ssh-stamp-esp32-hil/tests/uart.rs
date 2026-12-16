@@ -71,7 +71,7 @@ mod tests {
 
     #[init]
     fn init() -> Context {
-        boot!(peripherals, _boot_entropy, sw_int1);
+        boot!(peripherals, _boot_entropy, sw_int2);
 
         let (rx_pin, tx_pin, _rx_num, _tx_num) = take_uart_pins!(peripherals);
         let pins = EspUartPins {
@@ -79,7 +79,7 @@ mod tests {
             tx: tx_pin,
         };
 
-        let spawner = start_interrupt_executor(sw_int1);
+        let spawner = start_interrupt_executor(sw_int2);
         let uart_buf = spawn_uart(spawner, peripherals.UART1, pins, UartParams::default());
         UART_SIGNAL.signal(0);
 

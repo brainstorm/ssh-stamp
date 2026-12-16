@@ -88,9 +88,9 @@ embassy-futures = "0.1.2"
 heapless = "0.9"
 
 # ESP32
-esp-hal = { version = "1.2", features = ["unstable", "log-04"] }
+esp-hal = { version = "1.3", features = ["unstable", "log-04"] }
 # Build-time configuration.
-esp-config = { version = "0.8", default-features = false }
+esp-config = { version = "0.9", default-features = false }
 
 # SSH protocol
 sunset = { version = "0.6.0", default-features = false, features = [
@@ -192,7 +192,7 @@ pastey = { workspace = true }
 embedded-storage-inmemory = "0.1"
 
 [build-dependencies]
-esp-config = { version = "0.8", features = ["build"] }
+esp-config = { version = "0.9", features = ["build"] }
 
 [profile.dev]
 opt-level = 0
@@ -208,9 +208,6 @@ lto = 'fat'
 opt-level = "s"
 overflow-checks = true
 panic = "abort"
-
-[profile.dev.package.esp-storage]
-opt-level = "s"
 
 [profile.dev.package.esp-radio]
 opt-level = "s"
