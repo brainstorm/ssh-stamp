@@ -59,8 +59,10 @@ impl PlatformServices for EspPlatform {
             return Err(HalError::Flash(FlashError::InternalError));
         };
         let mut fb = flash_guard.lock().await;
-        let (flash, buf) = fb.split_ref_mut();
-        store::save(flash, buf, config).map_err(|_| HalError::Flash(FlashError::Write))
+        let (mut flash, buf) = fb
+            .config_flash()
+            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
+        store::save(&mut flash, buf, config).map_err(|_| HalError::Flash(FlashError::Write))
     }
 
     fn reset(&self) -> ! {

@@ -52,7 +52,7 @@ use sunset_async::SunsetMutex;
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    ssh_stamp_esp32::boot!(peripherals, boot_entropy, sw_int1);
+    ssh_stamp_esp32::boot!(peripherals, boot_entropy, sw_int2);
 
     #[cfg(feature = "sftp-ota")]
     {
@@ -86,8 +86,10 @@ async fn main(spawner: Spawner) -> ! {
             panic!("Could not acquire flash storage lock");
         };
         let mut fb = flash_storage_guard.lock().await;
-        let (flash_storage, buf) = fb.split_ref_mut();
-        store::load_or_create(flash_storage, buf, mac_address(), uart_pins)
+        let Ok((mut config_flash, buf)) = fb.config_flash() else {
+            panic!("No usable app_config partition in the partition table");
+        };
+        store::load_or_create(&mut config_flash, buf, mac_address(), uart_pins)
     }
     // Deliberately fatal. `load_or_create` only errors when a config *is*
     // present but fails its version or integrity check; recreating one there
@@ -109,7 +111,7 @@ async fn main(spawner: Spawner) -> ! {
     let config: &'static SunsetMutex<SSHStampConfig> = CONFIG.init(SunsetMutex::new(flash_config));
 
     mem_probe::checkpoint(Checkpoint::Boot);
-    let interrupt_spawner = start_interrupt_executor(sw_int1);
+    let interrupt_spawner = start_interrupt_executor(sw_int2);
     let uart_buf = spawn_uart(interrupt_spawner, peripherals.UART1, pins, uart_params);
 
     #[cfg(feature = "can")]
