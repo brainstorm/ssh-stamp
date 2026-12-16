@@ -13,12 +13,13 @@ use embedded_storage::nor_flash::{ErrorType, NorFlash, ReadNorFlash};
 use esp_bootloader_esp_idf::ota::OtaImageState;
 use esp_bootloader_esp_idf::ota_updater::OtaUpdater;
 use esp_bootloader_esp_idf::partitions::{
-    self, FlashRegion, FlashStorage, PARTITION_TABLE_MAX_LEN,
+    self, AutoFlashRegion, FlashRegion, FlashStorage, PARTITION_TABLE_MAX_LEN,
 };
 use esp_hal::peripherals::FLASH;
 use log::{debug, error};
 use once_cell::sync::OnceCell;
 use ssh_stamp_hal::{FlashError, HalError, OtaActions};
+use ssh_stamp_ota::flash::write_chunk;
 use sunset_async::SunsetMutex;
 
 const FLASH_BUF_SIZE: usize = FlashStorage::SECTOR_SIZE as usize;
@@ -180,7 +181,7 @@ impl EspOtaWriter {
 
         let mut ota = OtaUpdater::new(storage, &mut buff_ota)
             .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-        let (mut target_partition, part_type) = ota
+        let (target_partition, part_type) = ota
             .next_partition()
             .map_err(|_| HalError::Flash(FlashError::InternalError))?;
 
@@ -191,12 +192,17 @@ impl EspOtaWriter {
             data.len()
         );
 
-        // Encrypted when flash encryption is on, plaintext otherwise.
-        target_partition
-            .write(offset, data)
-            .map_err(|_| HalError::Flash(FlashError::Write))?;
-
-        Ok(())
+        // Chunks arrive at arbitrary offsets and lengths, so `write_chunk`
+        // erases each sector as the image reaches it and pads partial words.
+        // An encrypted slot needs 16-byte blocks, which that cannot pad.
+        let AutoFlashRegion::Plain(mut target_partition) = target_partition else {
+            error!("OTA into an encrypted partition is not supported");
+            return Err(HalError::Flash(FlashError::Write));
+        };
+        write_chunk(&mut target_partition, offset, data).map_err(|e| {
+            error!("OTA write at offset {offset} failed: {e:?}");
+            HalError::Flash(FlashError::Write)
+        })
     }
 
     async fn activate_next_ota_slot() -> Result<(), HalError> {

@@ -3814,6 +3814,7 @@ name = "ssh-stamp-ota"
 version = "1.0.4"
 dependencies = [
  "clap",
+ "embedded-storage",
  "log",
  "sha2 0.10.9",
  "ssh-stamp-hal",
