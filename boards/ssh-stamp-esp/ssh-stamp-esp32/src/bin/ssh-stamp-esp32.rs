@@ -36,7 +36,6 @@ use ssh_stamp::store;
 use ssh_stamp::{
     app,
     mem_probe::{self, Checkpoint},
-    settings::DEFAULT_IP,
 };
 #[cfg(feature = "can")]
 use ssh_stamp_esp32::{BufferedCan, CAN_BUF, EspCanPins, can_task};
@@ -146,7 +145,8 @@ async fn main(spawner: Spawner) -> ! {
 
     // `bring_up()` hands the boot time entropy source over to the radio as
     // it starts it.
-    let mut wifi = EspWifi::new(spawner, peripherals.WIFI, boot_entropy, DEFAULT_IP);
+    let ipv4_static = config.lock().await.ipv4_static.clone();
+    let mut wifi = EspWifi::new(spawner, peripherals.WIFI, boot_entropy, ipv4_static);
     wifi.configure_ap(ap_config)
         .expect("Failed to configure AP");
 

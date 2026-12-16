@@ -22,6 +22,8 @@ pub enum HalError {
     Uart(UartError),
     /// `WiFi` peripheral error.
     Wifi(WifiError),
+    /// Wired network interface error.
+    Network(NetworkError),
     /// Flash storage error.
     Flash(FlashError),
     /// Random number generator error.
@@ -66,6 +68,17 @@ pub enum WifiError {
     StationMode,
 }
 
+/// Wired network interface errors.
+#[derive(Debug)]
+pub enum NetworkError {
+    /// The interface or its driver failed to initialise.
+    Initialization,
+    /// No link came up on the cable.
+    NoLink,
+    /// No IPv4 address could be configured.
+    NoAddress,
+}
+
 /// Flash storage errors.
 #[derive(Debug)]
 pub enum FlashError {
@@ -102,6 +115,7 @@ impl fmt::Display for HalError {
             HalError::Config => write!(f, "configuration error"),
             HalError::Uart(e) => write!(f, "UART error: {e:?}"),
             HalError::Wifi(e) => write!(f, "WiFi error: {e:?}"),
+            HalError::Network(e) => write!(f, "Network error: {e:?}"),
             HalError::Flash(e) => write!(f, "Flash error: {e:?}"),
             HalError::Rng => write!(f, "RNG error"),
             HalError::Hash(e) => write!(f, "Hash error: {e:?}"),

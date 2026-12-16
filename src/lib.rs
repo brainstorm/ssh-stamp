@@ -140,8 +140,10 @@ pub mod app;
 #[cfg(feature = "can")]
 pub mod can;
 pub mod config;
+pub mod config_window;
 pub mod errors;
 pub mod handle;
+pub mod ipv4;
 pub mod json;
 pub mod mem_probe;
 pub mod platform;

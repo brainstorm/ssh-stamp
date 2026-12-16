@@ -507,6 +507,9 @@ pub async fn session_env(
             "SSH_STAMP_WIFI_MAC_RANDOM" => {
                 wifi_mac_random_env(a, config, ctx).await?;
             }
+            "SSH_STAMP_IPV4" => {
+                ipv4_env(a, config, ctx).await?;
+            }
             "SSH_STAMP_UART_BAUD" => {
                 uart_env(UartParam::Baud, a, config, ctx).await?;
             }
@@ -860,6 +863,49 @@ pub async fn uart_env(
         *ctx.needs_reset = true;
     } else {
         warn!("{} must be {}", param.env_name(), param.accepted());
+        a.fail()?;
+    }
+    Ok(())
+}
+
+/// Handles `SSH_STAMP_IPV4`: a static IPv4 address for this device, or
+/// `dhcp` to go back to the default.
+///
+/// See [`crate::ipv4::parse_env`] for the accepted forms. Applied on the
+/// reset that follows the session.
+///
+/// # Errors
+///
+/// Returns an error if SSH protocol operations fail.
+pub async fn ipv4_env(
+    a: sunset::event::ServEnvironmentRequest<'_, '_>,
+    config: &SunsetMutex<SSHStampConfig>,
+    ctx: &mut EventContext<'_>,
+) -> Result<(), sunset::Error> {
+    let mut config_guard = config.lock().await;
+    if !(*ctx.auth_checked || config_guard.first_login) {
+        warn!("SSH_STAMP_IPV4 env received but not authenticated; rejecting");
+        return a.fail();
+    }
+
+    if let Some(ipv4) = crate::ipv4::parse_env(a.value()?) {
+        match &ipv4 {
+            Some(s) => info!(
+                "Set static IPv4 {} (gateway {:?}) from ENV",
+                s.address, s.gateway
+            ),
+            None => info!("Cleared static IPv4 from ENV; using DHCP/default"),
+        }
+        config_guard.ipv4_static = ipv4;
+        a.succeed()?;
+        *ctx.config_changed = true;
+        *ctx.needs_reset = true;
+    } else {
+        warn!(
+            "SSH_STAMP_IPV4 must be dhcp, a.b.c.d[/{}-{}] or a.b.c.d[/prefix],gateway",
+            crate::ipv4::MIN_PREFIX,
+            crate::ipv4::MAX_PREFIX
+        );
         a.fail()?;
     }
     Ok(())
