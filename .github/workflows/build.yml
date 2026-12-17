@@ -81,6 +81,34 @@ jobs:
         if: matrix.target.extra_features
         run: cargo xtask ${{ matrix.target.name }} clippy --release --features ${{ matrix.target.extra_features }} -- -D warnings
 
+  # The BL616 port is a workspace of its own (see boards/ssh-stamp-bl/Cargo.toml)
+  # and not wired into xtask, so it is built with plain cargo from there.
+  bl616:
+    name: Build sipeed-m0s-dock
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: boards/ssh-stamp-bl
+    # Pinned: getrandom's extern_impl backend fails on nightlies after
+    # nightly-2026-11-16 ("eii with default impl is unstable").
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-16
+    steps:
+      - name: Cache
+        uses: mozilla-actions/sccache-action@v0.0.10
+      - name: Checkout code
+        uses: actions/checkout@v6
+      - name: Setup Rust toolchain for RISC-V
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          target: riscv32imac-unknown-none-elf
+          toolchain: nightly-2026-11-16
+          components: rust-src, clippy
+      - name: Build
+        run: cargo build --release --target riscv32imac-unknown-none-elf
+      - name: Clippy
+        run: cargo clippy --release --target riscv32imac-unknown-none-elf -- -D warnings
+
   lint:
     name: Lints and format
     runs-on: ubuntu-latest
@@ -99,6 +127,8 @@ jobs:
         run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,ipv6,mem-probe -- -D warnings
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Format the BL616 workspace
+        run: cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
 
   packer:
     name: OTA Packer
