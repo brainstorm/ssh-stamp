@@ -39,6 +39,7 @@ members = [
     "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-hil",
     "ssh-stamp-ota",
+    "tools/bflb-isp",
     "xtask",
 ]
 # The BL616 port is its own workspace: bl-hal links riscv-rt 0.18 and esp-hal
@@ -47,7 +48,7 @@ exclude = ["boards/ssh-stamp-bl"]
 # What a `cargo test` / `build` / `check` at the root operates on. Any crates
 # that are buildable on the host are here. The firmware crates are left out
 # and must be run using the `cargo xtask <target> <cargo command>` syntax.
-default-members = [".", "ssh-stamp-ota", "xtask"]
+default-members = [".", "ssh-stamp-ota", "tools/bflb-isp", "xtask"]
 
 [workspace.package]
 version = "1.0.4"
