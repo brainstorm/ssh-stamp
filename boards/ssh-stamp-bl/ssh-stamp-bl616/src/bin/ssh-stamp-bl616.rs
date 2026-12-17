@@ -62,6 +62,9 @@ async fn logger_task(driver: UsbDriver<'static>) {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) -> ! {
+    // Running in place from flash: without the instruction cache every
+    // instruction is a flash read.
+    bl_hal::cache::enable_icache();
     let p = bl_hal::init(bl_hal::Config::default());
 
     // Before any allocation.

@@ -43,7 +43,7 @@ ssh-stamp-hal = { path = "../../ssh-stamp-hal" }
 # A pure-Rust HAL with an embassy-net Wi-Fi driver, no vendor libraries.
 # Pinned to a fork revision until the soft AP driver and `Flash::new_xip`
 # are merged upstream (ArthurHeymans/bl-hal).
-bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "14426892a092fa4f0aa176fa0f7101d48c6fd98c", default-features = false }
+bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "552104acb3b748ec69f9819aa875d1989ac7f863", default-features = false }
 
 embassy-sync = "0.8"
 embassy-executor = "0.10"
