@@ -38,6 +38,10 @@
 //! The firmware [`confirm`]s itself once it is up. Without any record, slot A
 //! boots: that is the image a USB flash wrote.
 //!
+//! A trial image that hangs instead of resetting would never be rolled back,
+//! so the bootloader starts it with the watchdog armed for
+//! [`TRIAL_TIMEOUT_MS`], and the firmware disarms it once confirmed.
+//!
 //! Marking a record on trial, confirmed or rejected programs a word from
 //! erased to zero, with no erase, so a power cut cannot lose a record. A
 //! power cut while a record is being written leaves it failing its check,
@@ -54,6 +58,11 @@ pub const BOOTLOADER_END: u32 = 0xE000;
 pub const OTADATA: [u32; 2] = [0xE000, 0xF000];
 /// The bytes a slot can hold.
 pub const SLOT_SIZE: u32 = 0x1F_0000;
+
+/// How long a trial image has to confirm itself before the watchdog resets
+/// the chip, and the bootloader rolls it back: ample for USB, Wi-Fi and
+/// DHCP, and within the watchdog's 16-bit count of 1 kHz ticks.
+pub const TRIAL_TIMEOUT_MS: u16 = 60_000;
 
 /// The erase size of the BL616's flash.
 const SECTOR: u32 = 4096;
@@ -222,6 +231,14 @@ fn slot_sha256<F: ReadNorFlash>(flash: &mut F, slot: Slot, len: u32) -> Result<[
     Ok(hasher.finalize().into())
 }
 
+/// What the bootloader starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Boot {
+    pub slot: Slot,
+    /// The image is on trial: start it with the watchdog armed.
+    pub trial: bool,
+}
+
 /// Pick the slot to boot, updating the records on the way: a new image is
 /// checked and put on trial, and an image that failed its check or its trial
 /// is rejected. Slot A boots when no record stands.
@@ -229,23 +246,32 @@ fn slot_sha256<F: ReadNorFlash>(flash: &mut F, slot: Slot, len: u32) -> Result<[
 /// # Errors
 ///
 /// When the flash cannot be read or written.
-pub fn select<F: NorFlash>(flash: &mut F) -> Result<Slot, F::Error> {
+pub fn select<F: NorFlash>(flash: &mut F) -> Result<Boot, F::Error> {
     // Each pass rejects a record, and there are two.
     for _ in 0..3 {
         let Some(record) = active(flash)? else {
             break;
         };
         if record.confirmed {
-            return Ok(record.slot);
+            return Ok(Boot {
+                slot: record.slot,
+                trial: false,
+            });
         }
         if record.on_trial || slot_sha256(flash, record.slot, record.len)? != record.sha256 {
             flag(flash, &record, REJECTED)?;
             continue;
         }
         flag(flash, &record, ON_TRIAL)?;
-        return Ok(record.slot);
+        return Ok(Boot {
+            slot: record.slot,
+            trial: true,
+        });
     }
-    Ok(Slot::A)
+    Ok(Boot {
+        slot: Slot::A,
+        trial: false,
+    })
 }
 
 /// Why an update cannot be committed.
@@ -406,10 +432,31 @@ mod tests {
         }
     }
 
+    fn slot(mem: &mut Mem) -> Result<Slot, Infallible> {
+        select(mem).map(|boot| boot.slot)
+    }
+
+    #[test]
+    fn only_a_new_image_boots_on_trial() {
+        let mut mem = Mem::new();
+        assert_eq!(select(&mut mem).map(|b| b.trial), Ok(false));
+        mem.image(Slot::B, 100, 1);
+        commit(&mut mem, Slot::B, 100).unwrap();
+        assert_eq!(
+            select(&mut mem),
+            Ok(Boot {
+                slot: Slot::B,
+                trial: true
+            })
+        );
+        confirm(&mut mem, Slot::B).unwrap();
+        assert_eq!(select(&mut mem).map(|b| b.trial), Ok(false));
+    }
+
     #[test]
     fn blank_otadata_boots_slot_a() {
         let mut mem = Mem::new();
-        assert_eq!(select(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
     }
 
     #[test]
@@ -417,14 +464,14 @@ mod tests {
         let mut mem = Mem::new();
         mem.image(Slot::B, 5000, 0x42);
         commit(&mut mem, Slot::B, 5000).unwrap();
-        assert_eq!(select(&mut mem), Ok(Slot::B));
+        assert_eq!(slot(&mut mem), Ok(Slot::B));
         assert!(active(&mut mem).unwrap().unwrap().on_trial);
         assert!(!may_update(&mut mem, Slot::B).unwrap());
         assert_eq!(confirm(&mut mem, Slot::B), Ok(true));
         assert_eq!(confirm(&mut mem, Slot::B), Ok(false));
         assert!(may_update(&mut mem, Slot::B).unwrap());
-        assert_eq!(select(&mut mem), Ok(Slot::B));
-        assert_eq!(select(&mut mem), Ok(Slot::B));
+        assert_eq!(slot(&mut mem), Ok(Slot::B));
+        assert_eq!(slot(&mut mem), Ok(Slot::B));
     }
 
     #[test]
@@ -432,11 +479,11 @@ mod tests {
         let mut mem = Mem::new();
         mem.image(Slot::B, 100, 1);
         commit(&mut mem, Slot::B, 100).unwrap();
-        assert_eq!(select(&mut mem), Ok(Slot::B));
+        assert_eq!(slot(&mut mem), Ok(Slot::B));
         // Reset without confirming.
-        assert_eq!(select(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
         assert!(records(&mut mem).unwrap()[0].unwrap().rejected);
-        assert_eq!(select(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
     }
 
     #[test]
@@ -445,7 +492,7 @@ mod tests {
         mem.image(Slot::B, 100, 1);
         commit(&mut mem, Slot::B, 100).unwrap();
         mem.0[Slot::B.offset() as usize + 7] = 0;
-        assert_eq!(select(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
     }
 
     #[test]
@@ -453,7 +500,7 @@ mod tests {
         let mut mem = Mem::new();
         mem.image(Slot::B, 100, 1);
         commit(&mut mem, Slot::B, 100).unwrap();
-        assert_eq!(select(&mut mem), Ok(Slot::B));
+        assert_eq!(slot(&mut mem), Ok(Slot::B));
         confirm(&mut mem, Slot::B).unwrap();
 
         // Running from B, the next update goes to A, in the other sector.
@@ -461,15 +508,15 @@ mod tests {
         commit(&mut mem, Slot::A, 200).unwrap();
         let [first, second] = records(&mut mem).unwrap();
         assert_eq!((first.unwrap().seq, second.unwrap().seq), (1, 2));
-        assert_eq!(select(&mut mem), Ok(Slot::A));
-        assert_eq!(select(&mut mem), Ok(Slot::B));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::B));
 
         // A third update replaces the rejected record, not B's.
         mem.image(Slot::A, 300, 3);
         commit(&mut mem, Slot::A, 300).unwrap();
         let [first, second] = records(&mut mem).unwrap();
         assert_eq!((first.unwrap().seq, second.unwrap().seq), (1, 3));
-        assert_eq!(select(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
     }
 
     #[test]
@@ -479,7 +526,7 @@ mod tests {
         commit(&mut mem, Slot::B, 100).unwrap();
         mem.0[OTADATA[0] as usize + 20] ^= 0xFF;
         assert_eq!(active(&mut mem), Ok(None));
-        assert_eq!(select(&mut mem), Ok(Slot::A));
+        assert_eq!(slot(&mut mem), Ok(Slot::A));
     }
 
     #[test]

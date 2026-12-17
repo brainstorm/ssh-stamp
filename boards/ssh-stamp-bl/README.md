@@ -85,17 +85,16 @@ sftp 192.168.4.1 <<< $'put ssh-stamp.ota'
 `rust-objcopy` comes with `cargo install cargo-binutils` and
 `rustup component add llvm-tools`. The firmware writes the update into the
 slot it is not running from, checks its SHA-256 and resets. The bootloader
-checks it again and starts it on trial; the new firmware confirms itself once
-its network is up. If it resets before then, the bootloader rolls back to
-the previous slot.
+checks it again and starts it on trial, with the watchdog armed for 60
+seconds; the new firmware confirms itself and disarms it once its network is
+up. If it resets or hangs before then, the bootloader rolls back to the
+previous slot.
 
 While a new image is still on trial, further uploads are refused: the other
 slot is its fallback.
 
 ## Limitations
 
-- **A trial image that hangs** without resetting stays hung until a power
-  cycle, which then rolls it back; nothing watches it yet.
 - **2.4 GHz only.** The radio has no 5 GHz band, so a 5 GHz band setting is
   ignored with a warning in the log.
 - **Group frames from the soft AP** go out as one unicast copy per associated
