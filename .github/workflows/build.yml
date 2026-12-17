@@ -95,10 +95,6 @@ jobs:
     defaults:
       run:
         working-directory: boards/ssh-stamp-bl
-    # Pinned: getrandom's extern_impl backend fails on nightlies after
-    # nightly-2026-11-16 ("eii with default impl is unstable").
-    env:
-      RUSTUP_TOOLCHAIN: nightly-2026-11-16
     steps:
       - name: Cache
         uses: mozilla-actions/sccache-action@v0.0.10
