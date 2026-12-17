@@ -5,9 +5,12 @@
 //! `xtask reset`
 //!
 //! Factory resets a board by erasing the non-volatile data partitions and
-//! leaving the bootloader, partition table and firmware intact.
+//! leaving the bootloader, partition table and firmware intact. Bouffalo
+//! boards have no partition table: their config sector is erased through the
+//! boot ROM.
 
-use crate::board::{self, Board};
+use crate::bflb;
+use crate::board::{self, Board, Family};
 use crate::device::Serial;
 use crate::stack_probe;
 use crate::util::workspace_root;
@@ -26,7 +29,7 @@ pub struct Args {
     /// Board to reset.
     #[arg(long, value_parser = board::name_parser())]
     board: &'static Board,
-    /// The serial port for the espflash mode.
+    /// The serial port for the espflash and ISP modes.
     #[arg(long)]
     port: Option<String>,
     /// Also erase the OTA state partition.
@@ -45,6 +48,8 @@ pub enum Mode {
     Espflash,
     /// Over a debug probe, any chip probe-rs supports.
     ProbeRs,
+    /// Through the boot ROM's ISP over USB, Bouffalo chips only.
+    Isp,
 }
 
 /// A flash region holding data that a reset erases.
@@ -67,16 +72,19 @@ pub fn run(args: &Args) -> Result<()> {
     match args.mode.unwrap_or_else(|| default_mode(board)) {
         Mode::Espflash => espflash_erase(board, args.port.as_deref(), &regions)?,
         Mode::ProbeRs => probe_erase(board, &regions)?,
+        Mode::Isp => isp_erase(board, args.port.as_deref(), &regions)?,
     }
 
     eprintln!("=== reset complete, the device reboots with a fresh configuration ===");
     Ok(())
 }
 
-/// Espressif boards use espflash, anything else uses a debug probe.
+/// Espressif boards use espflash, Bouffalo boards their boot ROM, anything
+/// else a debug probe.
 pub fn default_mode(board: &Board) -> Mode {
-    // As of now, this is only esp boards.
-    if Chip::from_str(board.soc).is_ok() {
+    if let Family::Bouffalo { .. } = board.family {
+        Mode::Isp
+    } else if Chip::from_str(board.soc).is_ok() {
         Mode::Espflash
     } else {
         Mode::ProbeRs
@@ -93,6 +101,16 @@ pub fn partitions_csv(board: &Board) -> Result<PathBuf> {
 
 /// The data partitions a reset erases, sourced from the partition table.
 pub fn erase_regions(board: &Board, erase_otadata: bool) -> Result<Vec<Region>> {
+    if let Family::Bouffalo {
+        config: (start, end),
+    } = board.family
+    {
+        return Ok(vec![Region {
+            name: "config".into(),
+            offset: start,
+            size: end - start,
+        }]);
+    }
     let path = partitions_csv(board)?;
     let csv = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let table = PartitionTable::try_from_str(&csv)
@@ -137,6 +155,19 @@ pub fn espflash_erase(board: &Board, port: Option<&str>, regions: &[Region]) -> 
     Ok(())
 }
 
+/// Erases `regions` through a Bouffalo boot ROM, which must be in ISP mode.
+pub fn isp_erase(board: &Board, port: Option<&str>, regions: &[Region]) -> Result<()> {
+    if !matches!(board.family, Family::Bouffalo { .. }) {
+        bail!("{} has no Bouffalo boot ROM to erase through", board.name);
+    }
+    let port = port.map(PathBuf::from);
+    for region in regions {
+        bflb::erase(region.offset, region.offset + region.size, port.as_deref())
+            .with_context(|| format!("erasing the {} region", region.name))?;
+    }
+    Ok(())
+}
+
 /// Erases `regions` over a debug probe using probe-rs.
 pub fn probe_erase(board: &Board, regions: &[Region]) -> Result<()> {
     let mut session = stack_probe::attach_session(board.soc)?;
@@ -177,5 +208,13 @@ mod tests {
         assert_eq!(regions[0].size, 0x2000);
         assert_eq!(regions[1].offset, 0x003d_0000);
         assert_eq!(regions[1].size, 0x0001_0000);
+    }
+
+    #[test]
+    fn reset_bouffalo() {
+        let board = find("sipeed-m0s-dock").unwrap();
+        assert_eq!(default_mode(board), Mode::Isp);
+        let regions = erase_regions(board, false).unwrap();
+        assert_eq!((regions[0].offset, regions[0].size), (0x3F_F000, 0x1000));
     }
 }

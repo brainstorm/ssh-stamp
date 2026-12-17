@@ -21,9 +21,12 @@ and esp-hal links `esp-riscv-rt`, and cargo allows one `links = "riscv-rt"`
 per lockfile, so these crates cannot share the root workspace. They take
 `ssh-stamp` and `ssh-stamp-hal` by path.
 
+xtask runs cargo from here for the board:
+
 ```sh
-cd boards/ssh-stamp-bl
-cargo build --release --target riscv32imac-unknown-none-elf
+cargo xtask sipeed-m0s-dock build --release
+cargo xtask sipeed-m0s-dock clippy --release -- -D warnings
+cargo xtask size --board sipeed-m0s-dock
 ```
 
 bl-hal is pinned to a revision of
@@ -33,25 +36,18 @@ pin moves to ArthurHeymans/bl-hal once they merge.
 
 ## Flashing
 
-The firmware runs in place from flash, behind the 4 KiB boot header the boot
-ROM expects at offset 0. Pack the ELF with `bl-usb-load` from bl-hal's
-`tools/` (it needs `llvm-objcopy` on `PATH`):
+Hold BOOT while plugging in USB to start the boot ROM's ISP mode, then:
 
 ```sh
-bl-usb-load pack-flash \
-    target/riscv32imac-unknown-none-elf/release/ssh-stamp-bl616 ssh-stamp-bl616.bin
+cargo xtask sipeed-m0s-dock run --release
 ```
 
-Then hold BOOT while plugging in USB, and write the image at offset 0 with
-Bouffalo's flasher:
-
-```sh
-BLFlashCommand --interface=uart --port=/dev/ttyACM0 --chipname=bl616 \
-    --baudrate=2000000 --flash --write --start=0x0 --file=ssh-stamp-bl616.bin
-```
-
-Logs come out of the same USB port as a CDC serial port once the firmware
-runs, at any baud rate.
+This builds, packs the ELF behind the 4 KiB boot header the boot ROM expects
+at offset 0, writes it through the boot ROM, checks the flash's SHA-256,
+resets the board and prints the firmware's USB log. The flasher is
+[`tools/bflb-isp`](../../tools/bflb-isp), which speaks the boot ROM's ISP
+protocol directly, so no vendor tool is needed. Set `BFLB_PORT` to pick the
+port if several boards are in ISP mode.
 
 ## Flash layout
 
@@ -61,11 +57,10 @@ runs, at any baud rate.
 | `0x001000` | up to 4 MiB − 8 KiB | Firmware, executed in place at `0xA000_0000` |
 | `0x3FF000` | 4 KiB | ssh-stamp config (host key, Wi-Fi credentials, users) |
 
-To reprovision, erase the config sector:
+To reprovision, put the board in ISP mode again and erase the config sector:
 
 ```sh
-BLFlashCommand --interface=uart --port=/dev/ttyACM0 --chipname=bl616 \
-    --baudrate=2000000 --flash --erase --start=0x3FF000 --end=0x3FFFFF
+cargo xtask reset --board sipeed-m0s-dock
 ```
 
 ## Limitations

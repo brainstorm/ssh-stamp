@@ -40,11 +40,49 @@ impl fmt::Display for Toolchain {
     }
 }
 
+/// The chip vendor a board's firmware is built and flashed for.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Family {
+    /// Espressif chips: built in the root workspace, flashed with espflash.
+    Esp,
+    /// Bouffalo chips: built in their own workspace, whose HAL's `riscv-rt`
+    /// clashes with `esp-riscv-rt`, and flashed through the boot ROM's ISP.
+    Bouffalo {
+        /// The flash range ssh-stamp keeps its config in.
+        config: (u32, u32),
+    },
+}
+
+impl Family {
+    /// The cargo workspace, relative to the root one.
+    pub fn workspace(self) -> &'static str {
+        match self {
+            Family::Esp => ".",
+            Family::Bouffalo { .. } => "boards/ssh-stamp-bl",
+        }
+    }
+
+    /// The firmware package, which is also its binary.
+    pub fn package(self) -> &'static str {
+        match self {
+            Family::Esp => "ssh-stamp-esp32",
+            Family::Bouffalo { .. } => "ssh-stamp-bl616",
+        }
+    }
+
+    /// The directory cargo runs in for this family.
+    pub fn workspace_dir(self) -> PathBuf {
+        workspace_root().join(self.workspace())
+    }
+}
+
 /// A board the firmware can be built and flashed for.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Board {
     /// The board name.
     pub name: &'static str,
+    /// The chip vendor, which picks the workspace and flasher.
+    pub family: Family,
     /// The feature that selects the board's pins.
     pub feature: &'static str,
     /// The `SoC` for this board.
@@ -128,10 +166,16 @@ const ESP32S3_RAM: &[(u64, u64)] = &[
     (0x600F_E000, 0x6010_0000),
 ];
 
+/// The BL616's OCRAM and WRAM.
+///
+/// Sourced from bl-hal's memory map and the BL616 reference manual.
+const BL616_RAM: &[(u64, u64)] = &[(0x62FC_0000, 0x6301_0000), (0x6301_0000, 0x6303_8000)];
+
 /// Every board supported by the xtask.
 pub const BOARDS: &[Board] = &[
     Board {
         name: "esp32c5-devkitc",
+        family: Family::Esp,
         feature: "board-esp32c5-devkitc",
         soc: "esp32c5",
         target: "riscv32imac-unknown-none-elf",
@@ -145,6 +189,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32c6-devkitc",
+        family: Family::Esp,
         feature: "board-esp32c6-devkitc",
         soc: "esp32c6",
         target: "riscv32imac-unknown-none-elf",
@@ -158,6 +203,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32c61-devkitc",
+        family: Family::Esp,
         feature: "board-esp32c61-devkitc",
         soc: "esp32c61",
         target: "riscv32imac-unknown-none-elf",
@@ -171,6 +217,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32-s2-saola",
+        family: Family::Esp,
         feature: "board-esp32-s2-saola",
         soc: "esp32s2",
         target: "xtensa-esp32s2-none-elf",
@@ -184,6 +231,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "waveshare-esp32-s3-touch-lcd-43",
+        family: Family::Esp,
         feature: "board-waveshare-esp32-s3-touch-lcd-43",
         soc: "esp32s3",
         target: "xtensa-esp32s3-none-elf",
@@ -192,6 +240,23 @@ pub const BOARDS: &[Board] = &[
         riscv: false,
         ram: ESP32S3_RAM,
         partitions: Some(PARTITIONS),
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "sipeed-m0s-dock",
+        family: Family::Bouffalo {
+            // The last sector of the 4 MiB flash, see the BL616 `flash.rs`.
+            config: (0x3F_F000, 0x40_0000),
+        },
+        feature: "board-sipeed-m0s-dock",
+        soc: "bl616",
+        target: "riscv32imac-unknown-none-elf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        riscv: true,
+        ram: BL616_RAM,
+        partitions: None,
         max_flash_kib: None,
         max_ram_kib: None,
     },
@@ -312,6 +377,14 @@ impl Target {
         }
     }
 
+    /// The chip vendor; bare chips are all Espressif.
+    pub fn family(&self) -> Family {
+        match self {
+            Target::Board(board) => board.family,
+            Target::Chip(_) => Family::Esp,
+        }
+    }
+
     /// The directory where cargo puts the artifacts.
     pub fn target_dir(&self) -> PathBuf {
         match self {
@@ -327,7 +400,7 @@ impl Target {
             "--target".into(),
             self.triple().into(),
             "-p".into(),
-            "ssh-stamp-esp32".into(),
+            self.family().package().into(),
         ];
 
         if let Target::Chip(_) = self {
@@ -422,7 +495,10 @@ impl Target {
 impl Chip {
     /// The directory for artifacts.
     pub fn target_dir(&self) -> PathBuf {
-        PathBuf::from("target").join("chips").join(self.name)
+        workspace_root()
+            .join("target")
+            .join("chips")
+            .join(self.name)
     }
 }
 
@@ -453,9 +529,13 @@ impl Board {
         if profile == "dev" { "debug" } else { profile }
     }
 
-    /// The directory where cargo puts the artifacts.
+    /// The directory where cargo puts the artifacts, in the root workspace's
+    /// target directory whichever workspace builds the board.
     pub fn target_dir(&self) -> PathBuf {
-        PathBuf::from("target").join("boards").join(self.name)
+        workspace_root()
+            .join("target")
+            .join("boards")
+            .join(self.name)
     }
 
     /// The path to the firmware ELF for a profile.
@@ -463,7 +543,7 @@ impl Board {
         self.target_dir()
             .join(self.target)
             .join(Self::profile_dir(profile))
-            .join("ssh-stamp-esp32")
+            .join(self.family.package())
     }
 
     /// The cargo arguments used by `build` and `bloat`.
@@ -476,9 +556,9 @@ impl Board {
             "--target-dir".into(),
             self.target_dir().display().to_string(),
             "-p".into(),
-            "ssh-stamp-esp32".into(),
+            self.family.package().into(),
             "--bin".into(),
-            "ssh-stamp-esp32".into(),
+            self.family.package().into(),
             "--no-default-features".into(),
             "--features".into(),
             features.into(),
@@ -502,6 +582,7 @@ impl Board {
     ) -> Result<()> {
         let toolchain = self.toolchain.cargo_arg();
         let selection = self.cargo_selection(profile, features);
+        let _dir = sh.push_dir(self.family.workspace_dir());
 
         eprintln!(
             "=== building {} (profile: {profile}, features: {features}) ===",
@@ -531,6 +612,7 @@ impl Board {
         let toolchain = self.toolchain.cargo_arg();
         let selection = self.cargo_selection(profile, features);
         let top = top.to_string();
+        let _dir = sh.push_dir(self.family.workspace_dir());
 
         let output = cmd!(
             sh,
@@ -690,6 +772,23 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--lib"));
         assert!(args.ends_with(&["-Z".into(), "build-std=core,alloc".into()]));
         assert_eq!(Target::find("esp32c3"), Some(Target::Chip(&CHIPS[2])));
+    }
+
+    #[test]
+    fn bouffalo_boards_build_in_their_workspace() {
+        let board = find("sipeed-m0s-dock").unwrap();
+        assert!(
+            board
+                .family
+                .workspace_dir()
+                .ends_with("boards/ssh-stamp-bl")
+        );
+        assert!(board.elf_path("release").ends_with(
+            "target/boards/sipeed-m0s-dock/riscv32imac-unknown-none-elf/release/ssh-stamp-bl616"
+        ));
+        let args = Target::Board(board).selection_args();
+        assert_eq!(args[3], "ssh-stamp-bl616");
+        assert!(board.target_dir().is_absolute());
     }
 
     #[test]
