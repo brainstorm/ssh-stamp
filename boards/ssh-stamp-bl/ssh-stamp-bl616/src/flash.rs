@@ -4,10 +4,26 @@
 
 //! Config storage in the last sector of the BL616's flash.
 //!
+//! # Flash layout
+//!
+//! The BL616 has no partition table: the boot ROM reads the boot header at
+//! offset 0 and runs the image in place behind it. The layout is fixed here
+//! and in `memory.x`, which together play the part of the ESP boards'
+//! `partitions.csv`:
+//!
+//! | Offset | Size | Contents | Defined by |
+//! |---|---|---|---|
+//! | `0x000000` | 4 KiB | Boot header | `bl-usb-load pack-flash` |
+//! | `0x001000` | up to 4 MiB − 8 KiB | Firmware, run in place at `0xA000_0000` | `XIP_FLASH` in `memory.x` |
+//! | `0x3FF000` | 4 KiB | ssh-stamp config | [`CONFIG_SECTOR`] |
+//!
+//! `XIP_FLASH` ends one sector short of the flash, so the linker rejects an
+//! image that would reach the config sector. There is no OTA slot: nothing
+//! would boot a second image.
+//!
 //! The firmware runs in place from the same flash, so it is reached through
-//! [`bl_hal::flash::Flash::new_xip`], which leaves XIP set up as the boot ROM
-//! left it around every erase and write. `memory.x` keeps the image out of
-//! the config sector.
+//! [`bl_hal::flash::Flash::new_xip`], which restores XIP around every erase
+//! and write.
 //!
 //! [`ssh_stamp::store`] addresses the config at the fixed logical range
 //! `CONFIG_OFFSET..CONFIG_OFFSET + CONFIG_AREA_SIZE`, which on this part would
