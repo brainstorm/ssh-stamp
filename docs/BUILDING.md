@@ -64,6 +64,14 @@ configured per target triple in `.cargo/config.toml`):
 cargo xtask esp32c6-devkitc run --release
 ```
 
+## The BL616 port
+
+The Bouffalo BL616 port lives in [`boards/ssh-stamp-bl`](../boards/ssh-stamp-bl/README.md),
+a cargo workspace of its own because its HAL and esp-hal link different
+`riscv-rt` crates. xtask builds it from there like any other board
+(`cargo xtask sipeed-m0s-dock build --release`), and flashes it through the
+boot ROM with [`tools/bflb-isp`](../tools/bflb-isp); see its README.
+
 ## Everything CI checks
 
 ```
@@ -71,8 +79,9 @@ cargo xtask esp32c6-devkitc build --release    # one CI job per board and chip
 cargo xtask esp32c6-devkitc clippy --release -- -D warnings
 cargo clippy -p xtask --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude bflb-isp
 cargo test              # host-side crates, scoped by workspace default-members
+cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
 RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
   cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
 ```

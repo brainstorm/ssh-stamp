@@ -17,7 +17,11 @@ on:
       - main
   workflow_dispatch:
 
+# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
+# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
+# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
 env:
+  RUSTUP_TOOLCHAIN: nightly-2026-11-16
   BENCHER_API_KEY: ${{ secrets.BENCHER_API_KEY }}
   BENCHER_PROJECT: ${{ vars.BENCHER_PROJECT }}
   BENCHER_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
@@ -46,7 +50,7 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
           target: riscv32imac-unknown-none-elf
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.board.xtensa }}

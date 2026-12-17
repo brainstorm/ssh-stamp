@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "ssh-stamp-bl616-boot"
+authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
+description = "Second-stage bootloader for ssh-stamp on the BL616: A/B slots with trial boots and rollback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ssh-stamp-bl616-boot"
+path = "src/bin/ssh-stamp-bl616-boot.rs"
+required-features = ["bootloader"]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+embedded-storage = { workspace = true }
+sha2 = { version = "0.10", default-features = false }
+
+bl-hal = { workspace = true, optional = true, features = ["bl616", "rt"] }
+riscv-rt = { version = "0.18", optional = true }
+
+[features]
+# The bootloader binary. The library alone, without it, is what the firmware
+# uses to stage updates.
+bootloader = ["dep:bl-hal", "dep:riscv-rt"]
+
+[lints]
+workspace = true

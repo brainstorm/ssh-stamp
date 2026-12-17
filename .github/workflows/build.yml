@@ -16,6 +16,12 @@ on:
     branches:
       - main
 
+# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
+# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
+# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
+env:
+  RUSTUP_TOOLCHAIN: nightly-2026-11-16
+
 jobs:
   targets:
     name: Build ${{ matrix.target.name }}
@@ -28,6 +34,7 @@ jobs:
       #
       # `extra_features` applies the additional features for lints, only using
       # one representative board to avoid re-compiling everything unnecessarily.
+      # `hil: false` marks targets without hardware-in-the-loop tests.
       matrix:
         target: [
             # Chips without a BSP entry, i.e. library-only builds.
@@ -41,6 +48,7 @@ jobs:
             { name: "esp32c61-devkitc", xtensa: false },
             { name: "esp32-s2-saola", xtensa: true },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack" },
+            { name: "sipeed-m0s-dock", xtensa: false, hil: false, extra_features: "sftp-ota,ipv6" },
         ]
     steps:
       - name: Cache
@@ -52,7 +60,7 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imc-unknown-none-elf,riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
           components: rust-src, clippy, rustfmt
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.target.xtensa }}
@@ -74,6 +82,7 @@ jobs:
       # Nothing can depend on a test crate, so the HIL crate is never part of the
       # dependency graph, which is why linting it is run separately.
       - name: Clippy HIL tests
+        if: matrix.target.hil != false
         run: cargo xtask ${{ matrix.target.name }} clippy --release -p ssh-stamp-esp32-hil --tests -- -D warnings
       # Also apply clippy to all features for the boards, to make sure that
       # everything gets linted.
@@ -90,7 +99,7 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
           components: clippy, rustfmt
       # Firmware clippy runs per target in the build matrix above. This
       # lints every host crate instead, the default set already includes
@@ -99,6 +108,11 @@ jobs:
         run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,ipv6,mem-probe -- -D warnings
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Format the BL616 workspace
+        run: cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
+      # The BL616 bootloader's slot selection and rollback, on the host.
+      - name: Test the BL616 bootloader
+        run: cargo test --manifest-path boards/ssh-stamp-bl/Cargo.toml -p ssh-stamp-bl616-boot --lib
 
   packer:
     name: OTA Packer
@@ -111,7 +125,7 @@ jobs:
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
       - name: Build utility
         run: cargo build --package ssh-stamp-ota --bin packer --features std
 
@@ -125,11 +139,11 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
       - name: Build all docs
-        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude bflb-isp
       - name: Check doc warnings
-        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask 2>&1 | grep -iE "broken|warning.*link" || true
+        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude bflb-isp 2>&1 | grep -iE "broken|warning.*link" || true
 
   # Packages every publishable crate and builds each one from its .crate
   # tarball, as `cargo publish` will on release. The tarballs are built outside
@@ -146,7 +160,7 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           target: riscv32imac-unknown-none-elf
-          toolchain: nightly
+          toolchain: nightly-2026-11-16
       - name: Dry-run publish
         env:
           RUSTFLAGS: '-C force-frame-pointers --cfg getrandom_backend="extern_impl"'

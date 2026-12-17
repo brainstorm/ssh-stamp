@@ -2,7 +2,8 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Measures the linked firmware using [`espflash`] and [`object`].
+//! Measures the linked firmware using [`espflash`] and [`object`], or the
+//! BL616 image packer for Bouffalo boards.
 
 use anyhow::{Context, Result, anyhow, bail};
 use espflash::flasher::{FlashData, FlashSettings};
@@ -12,13 +13,17 @@ use object::{File, Object, ObjectSection, ObjectSegment, ObjectSymbol};
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::board::Board;
+use crate::board::{Board, Family};
+use bflb_isp::image;
+
+/// The flash a Bouffalo chip maps for execution in place.
+const BOUFFALO_XIP: std::ops::Range<u64> = 0xA000_0000..0xA100_0000;
 
 /// The memory footprint of a firmware.
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_field_names)]
 pub struct Footprint {
-    /// The size of the ESP-IDF application image itself, headers and padding included.
+    /// The size of the application image itself, headers and padding included.
     pub flash_b: u64,
     /// The size of the internal RAM with every segment in the RAM windows.
     pub ram_b: u64,
@@ -31,16 +36,38 @@ impl Footprint {
     pub fn new(elf: &Path, board: &Board) -> Result<Footprint> {
         let data = read(elf)?;
         let file = File::parse(&*data).with_context(|| format!("parsing {}", elf.display()))?;
-        let chip =
-            Chip::from_str(board.soc).map_err(|_| anyhow!("unknown chip `{}`", board.soc))?;
 
-        let (ram_b, stack_reserved_b) = Self::memory(&file, board, chip, elf)?;
+        let (flash_b, is_flash): (u64, Box<dyn Fn(u64) -> bool>) = match board.family {
+            Family::Esp => {
+                let chip = Chip::from_str(board.soc)
+                    .map_err(|_| anyhow!("unknown chip `{}`", board.soc))?;
+                (
+                    Self::image_size(&data, board, chip, elf)?,
+                    Box::new(Self::esp_flash(chip)),
+                )
+            }
+            Family::Bouffalo { .. } => {
+                // The slot image, as an update carries it.
+                let image = image::flatten_elf(&data)
+                    .with_context(|| format!("reading the image in {}", elf.display()))?;
+                (
+                    image.len() as u64,
+                    Box::new(|addr| BOUFFALO_XIP.contains(&addr)),
+                )
+            }
+        };
+        let (ram_b, stack_reserved_b) = Self::memory(&file, board, &is_flash, elf)?;
 
         Ok(Footprint {
-            flash_b: Self::image_size(&data, board, chip, elf)?,
+            flash_b,
             ram_b,
             stack_reserved_b,
         })
+    }
+
+    /// Whether an address is in an Espressif chip's flash.
+    pub fn esp_flash(chip: Chip) -> impl Fn(u64) -> bool {
+        move |addr| u32::try_from(addr).is_ok_and(|a| chip.addr_is_flash(a))
     }
 
     /// The size of the application image for this elf.
@@ -73,7 +100,12 @@ impl Footprint {
     }
 
     /// The internal RAM used by the firmware, and the stack reserved bytes specified by the linker.
-    pub fn memory(file: &File, board: &Board, chip: Chip, elf: &Path) -> Result<(u64, u64)> {
+    pub fn memory(
+        file: &File,
+        board: &Board,
+        is_flash: &dyn Fn(u64) -> bool,
+        elf: &Path,
+    ) -> Result<(u64, u64)> {
         let segments: Vec<_> = file
             .segments()
             .map(|segment| {
@@ -84,11 +116,11 @@ impl Footprint {
 
         Self::memory_of(
             &segments,
-            Self::stack_span(file, elf)?,
+            Self::stack_span(file, elf, board.family)?,
             Self::section_span(file, ".rwdata_dummy"),
             Self::section_span(file, ".rtc_fast.dummy"),
             board,
-            chip,
+            is_flash,
         )
     }
 
@@ -99,7 +131,7 @@ impl Footprint {
         rwdata_dummy: Option<(u64, u64)>,
         rtc_fast_dummy: Option<(u64, u64)>,
         board: &Board,
-        chip: Chip,
+        is_flash: &dyn Fn(u64) -> bool,
     ) -> Result<(u64, u64)> {
         let mut ram = 0;
         let mut ram_segments = Vec::new();
@@ -129,7 +161,7 @@ impl Footprint {
 
             // Past here the segment is outside every RAM window, so it has to be flash otherwise
             // it's an error.
-            if !u32::try_from(addr).is_ok_and(|a| chip.addr_is_flash(a)) {
+            if !is_flash(addr) {
                 bail!("the segment ({addr:#010x}) is not in the RAM window and not flash");
             }
 
@@ -198,10 +230,11 @@ impl Footprint {
         Ok(size)
     }
 
-    /// The span from `_stack_start` to `_stack_end` which determines stack reserved addresses.
+    /// The span from `_stack_end` to `_stack_start` which determines stack reserved addresses,
+    /// or from `__estack` to `__sstack` in `riscv-rt`, which Bouffalo boards use.
     ///
     /// See: <https://github.com/esp-rs/esp-hal/blob/esp-hal-v1.1.1/esp-hal/ld/sections/stack.x>
-    pub fn stack_span(file: &File, elf: &Path) -> Result<(u64, u64)> {
+    pub fn stack_span(file: &File, elf: &Path, family: Family) -> Result<(u64, u64)> {
         let symbol = |name: &str| {
             file.symbols()
                 .find(|symbol| symbol.name() == Ok(name))
@@ -209,7 +242,10 @@ impl Footprint {
                 .with_context(|| format!("{}: no `{name}` symbol", elf.display()))
         };
 
-        Ok((symbol("_stack_end")?, symbol("_stack_start")?))
+        match family {
+            Family::Esp => Ok((symbol("_stack_end")?, symbol("_stack_start")?)),
+            Family::Bouffalo { .. } => Ok((symbol("__estack")?, symbol("__sstack")?)),
+        }
     }
 
     /// The address and size of the `name` section, if it is present.
@@ -254,7 +290,7 @@ impl StackRegion {
         let data = read(elf)?;
         let file = File::parse(&*data).with_context(|| format!("parsing {}", elf.display()))?;
 
-        let (end, top) = Footprint::stack_span(&file, elf)?;
+        let (end, top) = Footprint::stack_span(&file, elf, Family::Esp)?;
         let guard = file
             .symbols()
             .find(|symbol| symbol.name() == Ok("__stack_chk_guard"))
@@ -288,9 +324,13 @@ mod tests {
     use super::*;
     use crate::board::find;
 
-    fn board_and_chip(name: &str) -> (&'static Board, Chip) {
+    /// The board, and its chip's test for flash addresses.
+    fn board_and_chip(name: &str) -> (&'static Board, impl Fn(u64) -> bool) {
         let board = find(name).unwrap();
-        (board, Chip::from_str(board.soc).unwrap())
+        (
+            board,
+            Footprint::esp_flash(Chip::from_str(board.soc).unwrap()),
+        )
     }
 
     #[test]
@@ -342,7 +382,7 @@ mod tests {
         ];
         let stack_span = (0x4080_0200, 0x4080_0300);
         let (ram, stack) =
-            Footprint::memory_of(&segments, stack_span, None, None, board, chip).unwrap();
+            Footprint::memory_of(&segments, stack_span, None, None, board, &chip).unwrap();
         assert_eq!(stack, 0x100);
         assert_eq!(ram, 0x300 + 0x10 - 0x100);
     }
@@ -351,30 +391,30 @@ mod tests {
     fn segment_outside_windows_error() {
         let (board, chip) = board_and_chip("esp32-s2-saola");
         let segments = [(0x3FFF_0000, 0, 0x3_1000)];
-        assert!(Footprint::memory_of(&segments, (0, 0), None, None, board, chip).is_err());
+        assert!(Footprint::memory_of(&segments, (0, 0), None, None, board, &chip).is_err());
 
         let (board, chip) = board_and_chip("esp32c6-devkitc");
         let segments = [(0x1000, 0x10, 0x10)];
-        assert!(Footprint::memory_of(&segments, (0, 0), None, None, board, chip).is_err());
+        assert!(Footprint::memory_of(&segments, (0, 0), None, None, board, &chip).is_err());
 
         let (board, chip) = board_and_chip("esp32c6-devkitc");
         let segments = [(0x4202_0020, 0, 0x10)];
-        assert!(Footprint::memory_of(&segments, (0, 0), None, None, board, chip).is_err());
+        assert!(Footprint::memory_of(&segments, (0, 0), None, None, board, &chip).is_err());
 
         let (board, chip) = board_and_chip("esp32c6-devkitc");
         let segments = [(0x4080_0000, 0x100, 0x100)];
         let stack_span = (0x5000_0000, 0x5000_1000);
-        assert!(Footprint::memory_of(&segments, stack_span, None, None, board, chip).is_err());
+        assert!(Footprint::memory_of(&segments, stack_span, None, None, board, &chip).is_err());
 
         let (board, chip) = board_and_chip("esp32c6-devkitc");
         let segments = [(0x4080_0000, 0x100, 0x100)];
         let stack_span = (0x5000_0000, 0x5000_1000);
-        assert!(Footprint::memory_of(&segments, stack_span, None, None, board, chip).is_err());
+        assert!(Footprint::memory_of(&segments, stack_span, None, None, board, &chip).is_err());
 
         let (board, chip) = board_and_chip("esp32c6-devkitc");
         let segments = [(0x4080_0000, 0x100, 0x100)];
         let stack_span = (0x4080_0300, 0x4080_0200);
-        assert!(Footprint::memory_of(&segments, stack_span, None, None, board, chip).is_err());
+        assert!(Footprint::memory_of(&segments, stack_span, None, None, board, &chip).is_err());
     }
 
     #[test]
@@ -388,7 +428,7 @@ mod tests {
             Some((0x3FC8_8000, 0x100)),
             Some((0x3FC8_8100, 0x40)),
             board,
-            chip,
+            &chip,
         )
         .unwrap();
 
