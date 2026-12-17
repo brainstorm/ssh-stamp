@@ -1,0 +1,87 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The Bouffalo BL616 port, as a workspace of its own.
+#
+# bl-hal links riscv-rt 0.18 and esp-hal links esp-riscv-rt, and cargo allows
+# only one package per `links = "riscv-rt"` in a lockfile, so these crates
+# cannot share the root workspace with the ESP32 port. They take the
+# platform-agnostic `ssh-stamp` and `ssh-stamp-hal` crates by path, and the
+# lints and release profile below mirror the root workspace's.
+#
+# Build from this directory:
+#
+#   cargo build --release --target riscv32imac-unknown-none-elf
+
+[workspace]
+resolver = "3"
+members = ["ssh-stamp-bl616", "ssh-stamp-bl616-boards"]
+
+[workspace.package]
+version = "1.0.4"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/brainstorm/ssh-stamp"
+keywords = ["ssh", "embedded", "bl616", "uart", "no-std"]
+categories = ["embedded", "no-std", "network-programming"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+mem_forget = "warn"
+await_holding_lock = "warn"
+pedantic = "warn"
+large_futures = { level = "allow", priority = 1 }
+default_trait_access = { level = "allow", priority = 1 }
+
+[workspace.dependencies]
+ssh-stamp = { path = "../..", default-features = false }
+ssh-stamp-hal = { path = "../../ssh-stamp-hal" }
+
+# A pure-Rust HAL with an embassy-net Wi-Fi driver, no vendor libraries.
+# Pinned to a fork revision until the soft AP driver and `Flash::new_xip`
+# are merged upstream (ArthurHeymans/bl-hal).
+bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "14426892a092fa4f0aa176fa0f7101d48c6fd98c", default-features = false }
+
+embassy-sync = "0.8"
+embassy-executor = "0.10"
+embassy-time = "0.5"
+embassy-futures = "0.1.2"
+embassy-net = { version = "0.8", features = [
+    "tcp",
+    "udp",
+    "dhcpv4",
+    "medium-ethernet",
+] }
+edge-dhcp = "0.7"
+edge-nal = "0.6"
+edge-nal-embassy = "0.8"
+embedded-storage = "0.3.1"
+heapless = "0.9"
+log = "0.4"
+static_cell = "2.1"
+sunset = { version = "0.6.0", default-features = false, features = [
+    "openssh-key",
+    "embedded-io",
+    "mlkem",
+] }
+sunset-async = { version = "0.6.0", default-features = false, features = [
+    "multi-thread",
+] }
+
+[profile.release]
+codegen-units = 1
+debug = 2
+debug-assertions = true
+incremental = false
+lto = 'fat'
+opt-level = "s"
+overflow-checks = true
+panic = "abort"
+
+[profile.dev]
+opt-level = "s"
+debug = 2
+panic = "abort"

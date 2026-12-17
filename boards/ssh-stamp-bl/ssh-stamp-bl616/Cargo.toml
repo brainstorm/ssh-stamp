@@ -1,0 +1,83 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "ssh-stamp-bl616"
+authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
+description = "Bouffalo BL616 port of ssh-stamp, on the pure-Rust bl-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ssh-stamp-bl616"
+path = "src/bin/ssh-stamp-bl616.rs"
+test = false
+doctest = false
+bench = false
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+ssh-stamp = { workspace = true }
+ssh-stamp-hal = { workspace = true }
+ssh-stamp-bl616-boards = { path = "../ssh-stamp-bl616-boards", optional = true }
+
+# Clocks, interrupts, the embassy time driver, the critical section, Wi-Fi
+# (station and soft AP), flash, TRNG, UART and USB. No vendor libraries.
+bl-hal = { workspace = true, features = [
+    "bl616",
+    "rt",
+    "embassy",
+    "time-driver-mtime",
+    "wifi-net",
+] }
+riscv-rt = "0.18"
+
+embassy-executor = { workspace = true, features = [
+    "platform-riscv32",
+    "executor-thread",
+] }
+embassy-net = { workspace = true }
+embassy-time = { workspace = true }
+embassy-sync = { workspace = true }
+embassy-futures = { workspace = true }
+embassy-usb = "0.6"
+embassy-usb-logger = "0.6"
+
+edge-dhcp = { workspace = true }
+edge-nal = { workspace = true }
+edge-nal-embassy = { workspace = true }
+
+critical-section = "1.2"
+embedded-storage = { workspace = true }
+heapless = { workspace = true }
+log = { workspace = true }
+static_cell = { workspace = true }
+sunset = { workspace = true }
+sunset-async = { workspace = true }
+getrandom = { version = "0.4" }
+# ssh-stamp pulls `extern crate alloc` (sunset, ed25519-dalek), so the final
+# binary provides a global allocator. linked_list_allocator because its
+# `init_from_slice` is safe and the workspace forbids `unsafe_code`.
+zeroize = { version = "1", default-features = false }
+linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
+
+[features]
+default = ["board-sipeed-m0s-dock"]
+ipv6 = ["ssh-stamp/ipv6", "embassy-net/proto-ipv6"]
+
+# Board features select a PCB, and with it the pin map in the BSP crate.
+board-sipeed-m0s-dock = [
+    "dep:ssh-stamp-bl616-boards",
+    "ssh-stamp-bl616-boards/board-sipeed-m0s-dock",
+]
+
+[lints]
+workspace = true
