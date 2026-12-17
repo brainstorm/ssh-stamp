@@ -28,6 +28,8 @@ bench = false
 ssh-stamp = { workspace = true }
 ssh-stamp-hal = { workspace = true }
 ssh-stamp-bl616-boards = { path = "../ssh-stamp-bl616-boards", optional = true }
+# The flash layout and update records the bootloader reads.
+ssh-stamp-bl616-boot = { path = "../ssh-stamp-bl616-boot" }
 
 # Clocks, interrupts, the embassy time driver, the critical section, Wi-Fi
 # (station and soft AP), flash, TRNG, UART and USB. No vendor libraries.
@@ -72,6 +74,7 @@ linked_list_allocator = { version = "0.10", default-features = false, features =
 [features]
 default = ["board-sipeed-m0s-dock"]
 ipv6 = ["ssh-stamp/ipv6", "embassy-net/proto-ipv6"]
+sftp-ota = ["ssh-stamp/sftp-ota"]
 
 # Board features select a PCB, and with it the pin map in the BSP crate.
 board-sipeed-m0s-dock = [

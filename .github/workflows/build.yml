@@ -48,7 +48,7 @@ jobs:
             { name: "esp32c61-devkitc", xtensa: false },
             { name: "esp32-s2-saola", xtensa: true },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack" },
-            { name: "sipeed-m0s-dock", xtensa: false, hil: false },
+            { name: "sipeed-m0s-dock", xtensa: false, hil: false, extra_features: "sftp-ota,ipv6" },
         ]
     steps:
       - name: Cache
@@ -110,6 +110,9 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Format the BL616 workspace
         run: cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
+      # The BL616 bootloader's slot selection and rollback, on the host.
+      - name: Test the BL616 bootloader
+        run: cargo test --manifest-path boards/ssh-stamp-bl/Cargo.toml -p ssh-stamp-bl616-boot --lib
 
   packer:
     name: OTA Packer

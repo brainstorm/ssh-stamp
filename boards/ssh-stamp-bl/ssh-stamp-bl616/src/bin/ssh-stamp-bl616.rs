@@ -36,10 +36,11 @@ use ssh_stamp::platform::PlatformServices;
 use ssh_stamp::settings::DEFAULT_IP;
 use ssh_stamp_bl616::uart::uart_config;
 use ssh_stamp_bl616::{
-    Bl616Platform, Bl616Serial, Bl616Wifi, Irqs, UART_BUF, flash, platform, rng, uart_task,
+    Bl616OtaWriter, Bl616Platform, Bl616Serial, Bl616Wifi, Irqs, UART_BUF, flash, platform, rng,
+    uart_task,
 };
 use ssh_stamp_bl616_boards::Board;
-use ssh_stamp_hal::{HalError, NetworkProviderHal, WifiError, WifiHal};
+use ssh_stamp_hal::{HalError, NetworkProviderHal, OtaActions, WifiError, WifiHal};
 use static_cell::{ConstStaticCell, StaticCell};
 use sunset_async::SunsetMutex;
 
@@ -170,6 +171,12 @@ async fn main(spawner: Spawner) -> ! {
             platform::reset();
         }
     };
+
+    // An update keeps itself only once its network is up: an image that
+    // resets before this is rolled back by the bootloader.
+    if let Err(e) = Bl616OtaWriter::try_validating_current_ota_partition().await {
+        warn!("Could not confirm this image: {e:?}");
+    }
 
     if let Err(e) = app::run_app(stack, uart_buf, config, &platform).await {
         error!("run_app exited with error: {e}");

@@ -6,12 +6,13 @@
 
 use core::cell::RefCell;
 use core::future::{Future, ready};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use bl_hal::timer::{ClockSource, Watchdog, wdt_state};
 use critical_section::Mutex;
 use ssh_stamp::config::SSHStampConfig;
 use ssh_stamp::platform::PlatformServices;
-use ssh_stamp_hal::{FlashError, HalError, OtaActions};
+use ssh_stamp_hal::{HalError, OtaActions};
 
 use crate::flash;
 use crate::uart::UART_SIGNAL;
@@ -67,7 +68,7 @@ impl PlatformServices for Bl616Platform {
     }
 
     fn ota_writer(&self) -> Self::OtaWriter {
-        Bl616OtaWriter
+        Bl616OtaWriter::default()
     }
 
     fn activate_uart(&self) {
@@ -81,32 +82,35 @@ impl PlatformServices for Bl616Platform {
     }
 }
 
-/// OTA is not implemented on this port; every operation refuses up front.
-///
-/// The firmware boots straight from the boot ROM with no second-stage
-/// bootloader, so nothing would ever boot a second image. Staging one anyway
-/// would only risk the board; reflash over USB instead.
-pub struct Bl616OtaWriter;
+/// Streams an update into the slot the firmware is not running from, for
+/// the bootloader to try on the next boot. See [`flash`] for the details.
+#[derive(Default)]
+pub struct Bl616OtaWriter {
+    /// The end of the furthest write: the image's length once all is in.
+    written: AtomicU32,
+    /// How far into the slot has been erased.
+    erased: AtomicU32,
+}
 
 impl OtaActions for Bl616OtaWriter {
-    fn try_validating_current_ota_partition() -> impl Future<Output = Result<(), HalError>> {
-        ready(Err(HalError::Flash(FlashError::InternalError)))
+    async fn try_validating_current_ota_partition() -> Result<(), HalError> {
+        flash::ota_confirm().await
     }
 
     fn get_ota_partition_size() -> impl Future<Output = Result<u32, HalError>> {
-        ready(Err(HalError::Flash(FlashError::InternalError)))
+        ready(flash::ota_capacity())
     }
 
-    fn write_ota_data(
-        &self,
-        _offset: u32,
-        _data: &[u8],
-    ) -> impl Future<Output = Result<(), HalError>> {
-        ready(Err(HalError::Flash(FlashError::InternalError)))
+    async fn write_ota_data(&self, offset: u32, data: &[u8]) -> Result<(), HalError> {
+        flash::ota_write(offset, data, &self.erased).await?;
+        // `ota_write` refuses anything past the slot, so this cannot wrap.
+        let end = offset + u32::try_from(data.len()).unwrap_or(u32::MAX);
+        self.written.fetch_max(end, Ordering::Relaxed);
+        Ok(())
     }
 
-    fn finalize_ota_update(&mut self) -> impl Future<Output = Result<(), HalError>> {
-        ready(Err(HalError::Flash(FlashError::InternalError)))
+    async fn finalize_ota_update(&mut self) -> Result<(), HalError> {
+        flash::ota_commit(self.written.load(Ordering::Relaxed)).await
     }
 
     fn reset_device(&self) -> ! {

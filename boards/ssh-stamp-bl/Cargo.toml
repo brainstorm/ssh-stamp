@@ -16,7 +16,7 @@
 
 [workspace]
 resolver = "3"
-members = ["ssh-stamp-bl616", "ssh-stamp-bl616-boards"]
+members = ["ssh-stamp-bl616", "ssh-stamp-bl616-boards", "ssh-stamp-bl616-boot"]
 
 [workspace.package]
 version = "1.0.4"
@@ -41,9 +41,9 @@ ssh-stamp = { path = "../..", default-features = false }
 ssh-stamp-hal = { path = "../../ssh-stamp-hal" }
 
 # A pure-Rust HAL with an embassy-net Wi-Fi driver, no vendor libraries.
-# Pinned to a fork revision until the soft AP driver and `Flash::new_xip`
-# are merged upstream (ArthurHeymans/bl-hal).
-bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "552104acb3b748ec69f9819aa875d1989ac7f863", default-features = false }
+# Pinned to a fork revision until the soft AP driver, `Flash::new_xip` and
+# the `boot` module are merged upstream (ArthurHeymans/bl-hal).
+bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "5c2987f498cc73e653abc115d61a42e467405902", default-features = false }
 
 embassy-sync = "0.8"
 embassy-executor = "0.10"

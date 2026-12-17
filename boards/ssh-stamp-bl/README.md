@@ -42,8 +42,9 @@ Hold BOOT while plugging in USB to start the boot ROM's ISP mode, then:
 cargo xtask sipeed-m0s-dock run --release
 ```
 
-This builds, packs the ELF behind the 4 KiB boot header the boot ROM expects
-at offset 0, writes it through the boot ROM, checks the flash's SHA-256,
+This builds the firmware and ssh-stamp's bootloader, writes the bootloader
+behind the 4 KiB boot header the boot ROM expects at offset 0, clears the
+update records, writes the firmware into slot A, checks the flash's SHA-256,
 resets the board and prints the firmware's USB log. The flasher is
 [`tools/bflb-isp`](../../tools/bflb-isp), which speaks the boot ROM's ISP
 protocol directly, so no vendor tool is needed. Set `BFLB_PORT` to pick the
@@ -53,9 +54,14 @@ port if several boards are in ISP mode.
 
 | Offset | Size | Contents |
 |---|---|---|
-| `0x000000` | 4 KiB | Boot header |
-| `0x001000` | up to 4 MiB − 8 KiB | Firmware, executed in place at `0xA000_0000` |
+| `0x000000` | 56 KiB | Boot header and bootloader ([`ssh-stamp-bl616-boot`](ssh-stamp-bl616-boot)) |
+| `0x00E000` | 8 KiB | Update records |
+| `0x010000` | 1984 KiB | Slot A, written by a USB flash |
+| `0x200000` | 1984 KiB | Slot B |
 | `0x3FF000` | 4 KiB | ssh-stamp config (host key, Wi-Fi credentials, users) |
+
+The boot ROM starts the bootloader, which picks a slot and maps it at
+`0xA000_0000`, so the firmware runs in place from either slot unchanged.
 
 To reprovision, put the board in ISP mode again and erase the config sector:
 
@@ -63,11 +69,33 @@ To reprovision, put the board in ISP mode again and erase the config sector:
 cargo xtask reset --board sipeed-m0s-dock
 ```
 
+## OTA updates
+
+Build with `sftp-ota`, and take the update from the ELF as it sits in a slot:
+
+```sh
+cargo xtask sipeed-m0s-dock build --release --features sftp-ota
+rust-objcopy -O binary \
+  target/boards/sipeed-m0s-dock/riscv32imac-unknown-none-elf/release/ssh-stamp-bl616 \
+  ssh-stamp.bin
+cargo packer -- ssh-stamp.bin
+sftp 192.168.4.1 <<< $'put ssh-stamp.ota'
+```
+
+`rust-objcopy` comes with `cargo install cargo-binutils` and
+`rustup component add llvm-tools`. The firmware writes the update into the
+slot it is not running from, checks its SHA-256 and resets. The bootloader
+checks it again and starts it on trial; the new firmware confirms itself once
+its network is up. If it resets before then, the bootloader rolls back to
+the previous slot.
+
+While a new image is still on trial, further uploads are refused: the other
+slot is its fallback.
+
 ## Limitations
 
-- **No OTA.** The firmware boots straight from the boot ROM with no
-  second-stage bootloader, so nothing would boot a second image. SFTP uploads
-  are refused; reflash over USB.
+- **A trial image that hangs** without resetting stays hung until a power
+  cycle, which then rolls it back; nothing watches it yet.
 - **2.4 GHz only.** The radio has no 5 GHz band, so a 5 GHz band setting is
   ignored with a warning in the log.
 - **Group frames from the soft AP** go out as one unicast copy per associated

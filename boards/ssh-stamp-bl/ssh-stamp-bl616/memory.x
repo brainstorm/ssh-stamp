@@ -5,15 +5,15 @@
  *
  * BL616 layout for riscv-rt's link.x, running in place from flash.
  *
- * The boot ROM reads a 4 KiB boot header at flash offset 0 and maps flash
- * from offset 0x1000 at 0xA000_0000. The last 4 KiB sector of the 4 MiB
- * flash holds the ssh-stamp config (see src/flash.rs), so the image stops
- * short of it. Data, BSS, heap and stack live in OCRAM; the Wi-Fi DMA
- * buffers and `wram_bss!` statics live in WRAM, as bl-hal's own RAM layout
- * places them.
+ * The firmware lives in an A/B slot and the bootloader maps whichever slot
+ * it starts at 0xA000_0000 (see ssh-stamp-bl616-boot), so the same image
+ * runs from either. XIP_FLASH is one slot long, which makes the linker
+ * reject an image that would not fit. Data, BSS, heap and stack live in
+ * OCRAM; the Wi-Fi DMA buffers and `wram_bss!` statics live in WRAM, as
+ * bl-hal's own RAM layout places them.
  */
 MEMORY {
-    XIP_FLASH (rx) : ORIGIN = 0xA0000000, LENGTH = 4M - 8K
+    XIP_FLASH (rx) : ORIGIN = 0xA0000000, LENGTH = 0x1F0000
     OCRAM (rwx) : ORIGIN = 0x62FC0400, LENGTH = 0x4FC00
     WRAM (rwx) : ORIGIN = 0x63010000, LENGTH = 0x28000
 }
