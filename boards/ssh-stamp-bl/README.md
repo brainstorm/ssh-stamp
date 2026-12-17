@@ -74,6 +74,6 @@ BLFlashCommand --interface=uart --port=/dev/ttyACM0 --chipname=bl616 \
   second-stage bootloader, so nothing would boot a second image. SFTP uploads
   are refused; reflash over USB.
 - **2.4 GHz only.** The radio has no 5 GHz band, so a 5 GHz band setting is
-  refused at boot.
+  ignored with a warning in the log.
 - **Group frames from the soft AP** go out as one unicast copy per associated
   station: bl-hal's soft AP has no group-key transmit path yet.

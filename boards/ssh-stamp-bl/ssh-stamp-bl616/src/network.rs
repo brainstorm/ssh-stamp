@@ -12,8 +12,9 @@
 //!   match with WPA2 and take an address over DHCP. [`WifiNetDriver`] rejoins
 //!   on its own if the link drops later.
 //!
-//! The BL616 radio is 2.4 GHz only, so a 5 GHz band setting is refused rather
-//! than silently ignored.
+//! The BL616 radio is 2.4 GHz only. A 5 GHz band setting is ignored with a
+//! warning, as on the 2.4 GHz-only ESP32s: refusing it would leave a board
+//! that was provisioned with one unable to boot.
 
 use core::net::{Ipv4Addr, SocketAddrV4};
 
@@ -189,8 +190,7 @@ impl Bl616Wifi {
 impl WifiHal for Bl616Wifi {
     fn configure_ap(&mut self, config: WifiApConfigStatic) -> Result<(), HalError> {
         if matches!(config.band, BandMode::Band5G) {
-            error!("wifi: 5 GHz requested, but the BL616 radio is 2.4 GHz only");
-            return Err(HalError::Config);
+            warn!("wifi: the BL616 radio is 2.4 GHz only, ignoring the 5 GHz band setting");
         }
         self.config = Some(config);
         Ok(())
