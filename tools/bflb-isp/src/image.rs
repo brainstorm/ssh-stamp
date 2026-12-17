@@ -57,6 +57,16 @@ pub enum ImageError {
 ///
 /// See [`ImageError`].
 pub fn pack_elf(elf: &[u8]) -> Result<Vec<u8>, ImageError> {
+    Ok(pack(&flatten_elf(elf)?))
+}
+
+/// The bytes of an ELF linked to run in place, as they sit in flash from the
+/// start of the XIP window: what a second-stage bootloader's slot holds.
+///
+/// # Errors
+///
+/// See [`ImageError`].
+pub fn flatten_elf(elf: &[u8]) -> Result<Vec<u8>, ImageError> {
     let header = FileHeader32::<Endianness>::parse(elf)?;
     let endian = header.endian()?;
     let entry = header.e_entry(endian);
@@ -75,7 +85,7 @@ pub fn pack_elf(elf: &[u8]) -> Result<Vec<u8>, ImageError> {
         // address, not its run address, says where the bytes go.
         segments.push((segment.p_paddr(endian), data));
     }
-    Ok(pack(&flatten(&segments)?))
+    flatten(&segments)
 }
 
 /// Lay the flash-resident parts of `segments`, given as load address and

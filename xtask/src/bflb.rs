@@ -29,27 +29,49 @@ fn connect(port: Option<&Path>) -> anyhow::Result<isp::Isp<serial2::SerialPort>>
     Ok(isp)
 }
 
-/// Pack the firmware `elf`, write it at flash offset 0 through the boot ROM,
-/// verify it and reset into it. Flash past the image, the config sector
-/// included, is left alone.
+/// Write the bootloader behind its boot header at offset 0, clear the
+/// update records so the bootloader starts slot A, write the `firmware` into
+/// slot A at `slot`, verify everything and reset into it. The config sector,
+/// past both slots, is left alone.
 ///
 /// # Errors
 ///
-/// When the ELF cannot be packed or the boot ROM fails.
-pub fn flash_elf(elf: &Path, port: Option<&Path>) -> anyhow::Result<()> {
-    let data = fs::read(elf).with_context(|| format!("reading {}", elf.display()))?;
-    let image = image::pack_elf(&data).with_context(|| format!("packing {}", elf.display()))?;
+/// When an ELF cannot be packed, the bootloader would reach the update
+/// records, or the boot ROM fails.
+pub fn flash_board(
+    firmware: &Path,
+    bootloader: &Path,
+    otadata: (u32, u32),
+    slot: u32,
+    port: Option<&Path>,
+) -> anyhow::Result<()> {
+    let read = |path: &Path| fs::read(path).with_context(|| format!("reading {}", path.display()));
+    let boot = image::pack_elf(&read(bootloader)?)
+        .with_context(|| format!("packing {}", bootloader.display()))?;
+    let app = image::flatten_elf(&read(firmware)?)
+        .with_context(|| format!("reading the image in {}", firmware.display()))?;
+    anyhow::ensure!(
+        boot.len() <= otadata.0 as usize,
+        "the bootloader ({} bytes) reaches the update records at {:#x}",
+        boot.len(),
+        otadata.0
+    );
+
     let mut isp = connect(port)?;
-    let total = image.len();
+    isp.flash(0, &boot, |_| {})?;
+    eprintln!("bootloader: {} bytes at 0x0, verified", boot.len());
+    isp.erase(otadata.0, otadata.1)?;
+    eprintln!("update records cleared");
+    let total = app.len();
     let mut shown = 0;
-    isp.flash(0, &image, |done| {
+    isp.flash(slot, &app, |done| {
         let percent = done * 100 / total;
         if percent >= shown + 10 || done == total {
             shown = percent;
             eprintln!("  wrote {done} of {total} bytes ({percent}%)");
         }
     })?;
-    eprintln!("verified {total} bytes, resetting");
+    eprintln!("firmware: {total} bytes at {slot:#x}, verified; resetting");
     isp.reset()?;
     Ok(())
 }

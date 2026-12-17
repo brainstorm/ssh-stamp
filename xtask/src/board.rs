@@ -47,9 +47,14 @@ pub enum Family {
     Esp,
     /// Bouffalo chips: built in their own workspace, whose HAL's `riscv-rt`
     /// clashes with `esp-riscv-rt`, and flashed through the boot ROM's ISP.
+    /// The firmware runs from an A/B slot behind ssh-stamp's own bootloader.
     Bouffalo {
         /// The flash range ssh-stamp keeps its config in.
         config: (u32, u32),
+        /// The flash range of the bootloader's update records.
+        otadata: (u32, u32),
+        /// Where the slot a USB flash writes starts.
+        slot: u32,
     },
 }
 
@@ -67,6 +72,15 @@ impl Family {
         match self {
             Family::Esp => "ssh-stamp-esp32",
             Family::Bouffalo { .. } => "ssh-stamp-bl616",
+        }
+    }
+
+    /// The bootloader package, also its binary, and the feature that builds
+    /// it, for families that ship their own.
+    pub fn bootloader(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Family::Esp => None,
+            Family::Bouffalo { .. } => Some(("ssh-stamp-bl616-boot", "bootloader")),
         }
     }
 
@@ -245,9 +259,11 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "sipeed-m0s-dock",
+        // See the BL616 `flash.rs` and `ssh-stamp-bl616-boot`.
         family: Family::Bouffalo {
-            // The last sector of the 4 MiB flash, see the BL616 `flash.rs`.
             config: (0x3F_F000, 0x40_0000),
+            otadata: (0xE000, 0x1_0000),
+            slot: 0x1_0000,
         },
         feature: "board-sipeed-m0s-dock",
         soc: "bl616",
@@ -540,10 +556,20 @@ impl Board {
 
     /// The path to the firmware ELF for a profile.
     pub fn elf_path(&self, profile: &str) -> PathBuf {
+        self.binary_path(profile, self.family.package())
+    }
+
+    /// The path to the bootloader ELF for a profile, if the board has one.
+    pub fn bootloader_elf_path(&self, profile: &str) -> Option<PathBuf> {
+        let (package, _) = self.family.bootloader()?;
+        Some(self.binary_path(profile, package))
+    }
+
+    fn binary_path(&self, profile: &str, binary: &str) -> PathBuf {
         self.target_dir()
             .join(self.target)
             .join(Self::profile_dir(profile))
-            .join(self.family.package())
+            .join(binary)
     }
 
     /// The cargo arguments used by `build` and `bloat`.

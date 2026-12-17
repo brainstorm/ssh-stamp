@@ -47,10 +47,11 @@ impl Footprint {
                 )
             }
             Family::Bouffalo { .. } => {
-                let packed =
-                    image::pack_elf(&data).with_context(|| format!("packing {}", elf.display()))?;
+                // The slot image, as an update carries it.
+                let image = image::flatten_elf(&data)
+                    .with_context(|| format!("reading the image in {}", elf.display()))?;
                 (
-                    packed.len() as u64,
+                    image.len() as u64,
                     Box::new(|addr| BOUFFALO_XIP.contains(&addr)),
                 )
             }

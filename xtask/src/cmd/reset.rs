@@ -103,6 +103,7 @@ pub fn partitions_csv(board: &Board) -> Result<PathBuf> {
 pub fn erase_regions(board: &Board, erase_otadata: bool) -> Result<Vec<Region>> {
     if let Family::Bouffalo {
         config: (start, end),
+        ..
     } = board.family
     {
         return Ok(vec![Region {
