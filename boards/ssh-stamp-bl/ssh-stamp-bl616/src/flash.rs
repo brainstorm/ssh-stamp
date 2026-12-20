@@ -23,8 +23,8 @@
 //! that would not fit.
 //!
 //! The firmware runs in place from the same flash, so it is reached through
-//! [`bl_hal::flash::Flash::new_xip`], which restores XIP around every erase
-//! and write.
+//! [`bl_hal::flash::Flash::new_xip_outside_image`], which restores XIP around
+//! every erase and write and refuses any that would touch the running image.
 //!
 //! [`ssh_stamp::store`] addresses the config at the fixed logical range
 //! `CONFIG_OFFSET..CONFIG_OFFSET + CONFIG_AREA_SIZE`, which on this part would
@@ -163,7 +163,7 @@ static STORE: Mutex<CriticalSectionRawMutex, Option<ConfigStore>> = Mutex::new(N
 /// [`HalError::Flash`] if the boot ROM left no usable flash description, or
 /// the flash is smaller than the layout in `memory.x` assumes.
 pub async fn init(flash: Peri<'static, FLASH>) -> Result<(), HalError> {
-    let flash = Flash::new_xip(flash).map_err(|e| {
+    let flash = Flash::new_xip_outside_image(flash).map_err(|e| {
         error!("flash: {e:?}");
         HalError::Flash(HalFlashError::InternalError)
     })?;

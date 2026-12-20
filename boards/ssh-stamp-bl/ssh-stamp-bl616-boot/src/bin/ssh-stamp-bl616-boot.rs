@@ -21,7 +21,7 @@ fn main() -> ! {
     // Hashing a new image runs in place from flash.
     bl_hal::cache::enable_icache();
     let p = bl_hal::init(bl_hal::Config::default());
-    let boot = Flash::new_xip(p.FLASH)
+    let boot = Flash::new_xip_outside_image(p.FLASH)
         .ok()
         .and_then(|mut flash| select(&mut flash).ok())
         .unwrap_or(Boot {

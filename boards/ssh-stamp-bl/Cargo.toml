@@ -41,9 +41,10 @@ ssh-stamp = { path = "../..", default-features = false }
 ssh-stamp-hal = { path = "../../ssh-stamp-hal" }
 
 # A pure-Rust HAL with an embassy-net Wi-Fi driver, no vendor libraries.
-# Pinned to a fork revision until the soft AP driver, `Flash::new_xip` and
-# the `boot` module are merged upstream (ArthurHeymans/bl-hal).
-bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "5c2987f498cc73e653abc115d61a42e467405902", default-features = false }
+# Upstream (ArthurHeymans/bl-hal) main plus one fork commit, the `boot`
+# module: its `boot_at` is safe here so the bootloader keeps
+# `forbid(unsafe_code)`, which upstream would take only as an `unsafe fn`.
+bl-hal = { git = "https://github.com/brainstorm/bl-hal", rev = "9ac6662a63d021c942df63027b94183841491997", default-features = false }
 
 embassy-sync = "0.8"
 embassy-executor = "0.10"

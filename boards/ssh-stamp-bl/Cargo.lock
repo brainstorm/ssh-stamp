@@ -206,7 +206,7 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "bl-hal"
 version = "0.1.0"
-source = "git+https://github.com/brainstorm/bl-hal?rev=5c2987f498cc73e653abc115d61a42e467405902#5c2987f498cc73e653abc115d61a42e467405902"
+source = "git+https://github.com/brainstorm/bl-hal?rev=9ac6662a63d021c942df63027b94183841491997#9ac6662a63d021c942df63027b94183841491997"
 dependencies = [
  "aes 0.8.4",
  "bl-metadata",
@@ -241,12 +241,12 @@ dependencies = [
 [[package]]
 name = "bl-metadata"
 version = "0.1.0"
-source = "git+https://github.com/brainstorm/bl-hal?rev=5c2987f498cc73e653abc115d61a42e467405902#5c2987f498cc73e653abc115d61a42e467405902"
+source = "git+https://github.com/brainstorm/bl-hal?rev=9ac6662a63d021c942df63027b94183841491997#9ac6662a63d021c942df63027b94183841491997"
 
 [[package]]
 name = "bl-metapac"
 version = "0.1.0"
-source = "git+https://github.com/brainstorm/bl-hal?rev=5c2987f498cc73e653abc115d61a42e467405902#5c2987f498cc73e653abc115d61a42e467405902"
+source = "git+https://github.com/brainstorm/bl-hal?rev=9ac6662a63d021c942df63027b94183841491997#9ac6662a63d021c942df63027b94183841491997"
 
 [[package]]
 name = "block-buffer"
