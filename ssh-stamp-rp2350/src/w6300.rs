@@ -42,7 +42,7 @@ use crate::pio_spi::PioSpi;
 use embassy_executor::Spawner;
 use embassy_net::{Stack, StaticConfigV4};
 use embassy_net_wiznet::chip::W6300;
-use embassy_net_wiznet::{Runner, State};
+use embassy_net_wiznet::{Device, Runner, State};
 use embassy_rp::gpio::{Input, Output};
 use embassy_rp::peripherals::PIO0;
 use embassy_time::{Delay, Duration, Timer};
@@ -146,6 +146,12 @@ async fn ethernet_task(runner: W6300Runner) -> ! {
     runner.run().await
 }
 
+/// Pumps the embassy-net stack (ARP, DHCP, TCP timers).
+#[embassy_executor::task]
+async fn net_task(mut runner: embassy_net::Runner<'static, Device<'static>>) -> ! {
+    runner.run().await
+}
+
 /// Wired Ethernet provider for the W6300-EVB-Pico2.
 pub struct W6300Ethernet {
     spawner: Spawner,
@@ -212,6 +218,11 @@ impl NetworkProviderHal for W6300Ethernet {
         self.spawner
             .spawn(ethernet_task(runner).map_err(|_| init_failed())?);
 
-        net::bring_up(self.spawner, device, self.seed, self.ipv4_static.as_ref()).await
+        let (stack, net_runner) = net::new_stack(device, self.seed, self.ipv4_static.as_ref());
+        self.spawner
+            .spawn(net_task(net_runner).map_err(|_| init_failed())?);
+
+        net::wait_for_address(stack, self.ipv4_static.is_some()).await?;
+        Ok(stack)
     }
 }

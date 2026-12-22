@@ -5,20 +5,16 @@
 //! Wired IPv4 bring-up: link, then a static address, DHCP or the fallback.
 //!
 //! Nothing here knows which Ethernet controller is fitted. The controller's
-//! module (e.g. [`crate::w6300`]) starts its driver and passes the resulting
-//! device to [`bring_up`].
+//! module starts its driver, passes the resulting device to [`new_stack`],
+//! spawns the runner it gets back and then calls [`wait_for_address`].
 
-use embassy_executor::Spawner;
-use embassy_net::{Config as NetConfig, ConfigV4, Stack, StackResources, StaticConfigV4};
+use embassy_net::driver::Driver;
+use embassy_net::{Config as NetConfig, ConfigV4, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_time::{Duration, with_timeout};
 use log::{error, info, warn};
 use ssh_stamp::ipv4;
 use ssh_stamp_hal::{HalError, NetworkError};
 use static_cell::StaticCell;
-
-/// The network device the stack runs on. Embassy tasks cannot be generic, so
-/// this names the one driver in use.
-pub type EthernetDevice = embassy_net_wiznet::Device<'static>;
 
 /// How long to wait for the PHY to report a link before giving up.
 ///
@@ -34,42 +30,37 @@ const DHCP_TIMEOUT: Duration = Duration::from_secs(45);
 
 static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
 
-/// Pumps the embassy-net stack (ARP, DHCP, TCP timers).
-#[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, EthernetDevice>) -> ! {
-    runner.run().await
-}
-
-/// Starts the network stack on `device` and waits for it to get an address.
+/// Creates the network stack on `device`. Call once per boot.
 ///
-/// `ipv4_static` is used instead of DHCP when set. Without it, no lease means
-/// falling back to [`ssh_stamp::ipv4::DEFAULT_ADDRESS`]. Call once per boot.
-///
-/// # Errors
-///
-/// [`HalError::Network`] if the link never comes up, no address can be
-/// configured, or the stack task cannot be spawned.
-pub async fn bring_up(
-    spawner: Spawner,
-    device: EthernetDevice,
+/// `ipv4_static` is used instead of DHCP when set. The caller spawns the
+/// runner, since Embassy tasks cannot be generic over the driver.
+pub fn new_stack<D: Driver>(
+    device: D,
     seed: u64,
     ipv4_static: Option<&StaticConfigV4>,
-) -> Result<Stack<'static>, HalError> {
-    let init_failed = || HalError::Network(NetworkError::Initialization);
-
+) -> (Stack<'static>, Runner<'static, D>) {
     let net_config = match ipv4_static {
         Some(s) => NetConfig::ipv4_static(s.clone()),
         None => NetConfig::dhcpv4(embassy_net::DhcpConfig::default()),
     };
-    let (stack, net_runner) = embassy_net::new(
+    embassy_net::new(
         device,
         net_config,
         RESOURCES.init(StackResources::<3>::new()),
         seed,
-    );
+    )
+}
 
-    spawner.spawn(net_task(net_runner).map_err(|_| init_failed())?);
-
+/// Waits for the link and an address.
+///
+/// `has_static` says that [`new_stack`] got a static address. Without one, no
+/// DHCP lease means falling back to [`ssh_stamp::ipv4::DEFAULT_ADDRESS`].
+///
+/// # Errors
+///
+/// [`HalError::Network`] if the link never comes up or no address can be
+/// configured.
+pub async fn wait_for_address(stack: Stack<'static>, has_static: bool) -> Result<(), HalError> {
     // Bounded and logged rather than a bare await: these two calls
     // block forever on a board with no cable, an unsupported PHY bit or
     // no DHCP server, and a silent hang gives no clue which it was.
@@ -89,7 +80,7 @@ pub async fn bring_up(
         return Err(HalError::Network(NetworkError::NoLink));
     }
 
-    if ipv4_static.is_some() {
+    if has_static {
         info!("Ethernet: link up, using the static IPv4 set by SSH_STAMP_IPV4");
     } else {
         info!(
@@ -127,5 +118,5 @@ pub async fn bring_up(
         info!("Ethernet: IPv4 {} (ssh to port 22)", cfg.address);
     }
 
-    Ok(stack)
+    Ok(())
 }

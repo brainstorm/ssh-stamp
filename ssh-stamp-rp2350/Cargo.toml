@@ -16,6 +16,13 @@ homepage.workspace = true
 # so a crates.io build would get the unpatched driver.
 publish = false
 
+# The binary brings up wired Ethernet over the W6300, the only network
+# interface this port drives so far. The library builds without it.
+[[bin]]
+name = "ssh-stamp-rp2350"
+path = "src/bin/ssh-stamp-rp2350.rs"
+required-features = ["w6300"]
+
 [dependencies]
 ssh-stamp = { workspace = true }
 ssh-stamp-hal = { workspace = true }
@@ -34,7 +41,7 @@ embassy-net = { workspace = true }
 
 # W6300 MACRAW driver. Upstream is single-SPI only; the quad-SPI request
 # is embassy-rs/embassy#4662 (PR #5809), still open at time of writing.
-embassy-net-wiznet = "0.3"
+embassy-net-wiznet = { version = "0.3", optional = true }
 
 # RP2350A (Pico 2 form factor, which the W6300-EVB-Pico2 follows).
 # `critical-section-impl` supplies the global critical-section that
@@ -48,7 +55,7 @@ embassy-rp = { version = "0.10", features = [
 embedded-hal-async = "1"
 # PIO clock divider type, as embassy-rp names it.
 fixed = "1"
-embedded-hal-bus = { version = "0.3", features = ["async"] }
+embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
 embedded-storage = { workspace = true }
 
 heapless = { workspace = true }
@@ -84,12 +91,16 @@ board-w6300-evb-pico2 = [
     "dep:ssh-stamp-rp2350-boards",
     "ssh-stamp-rp2350-boards/board-w6300-evb-pico2",
     "rp2350",
+    "w6300",
 ]
 
 # IC feature — selects the chip only; activated automatically by board
 # features. embassy-rp is pinned to `rp235xa`, so it turns nothing on; it
 # names the chip so the library can be built without committing to a PCB.
 rp2350 = []
+
+# The WIZnet W6300 Ethernet controller. Boards that carry one enable it.
+w6300 = ["dep:embassy-net-wiznet", "dep:embedded-hal-bus"]
 
 [lints]
 workspace = true
