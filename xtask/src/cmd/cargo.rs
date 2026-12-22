@@ -7,7 +7,7 @@
 //! from the xtask in order to target a specific board or chip:
 //! `cargo xtask <target> <cargo command> [args...]`.
 //!
-//! `test` has a specific behaviour, it selects the `ssh-stamp-esp32-hil` crate
+//! `test` has a specific behaviour, it selects the platform's HIL crate
 //! and runs the embedded tests on hardware using probe-rs.
 //!
 //! `doc` documents every workspace crate linked into the target's firmware.
@@ -36,7 +36,9 @@ pub fn run(argv: &[String]) -> Result<()> {
 
     let hil = action == "test";
     let selection = if hil {
-        target.hil_selection_args()
+        target
+            .hil_selection_args()
+            .with_context(|| format!("`{name}` has no on-hardware tests"))?
     } else if action == "doc" {
         target.doc_selection_args(&sh)?
     } else {

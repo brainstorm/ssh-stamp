@@ -30,17 +30,14 @@ espup install
 source $HOME/export-esp.sh
 ```
 
-The RP2350 boards use a different flasher and a stock Rust target, so no
-extra toolchain is involved:
+The RP2350 boards use a different flasher and no extra toolchain:
 
 ```
-rustup target add thumbv8m.main-none-eabihf
 cargo install probe-rs-tools --locked   # SWD flashing + logs
 ```
 
-They are not wired into `cargo xtask` yet; see
-[`ssh-stamp-rp2350/README.md`](../ssh-stamp-rp2350/README.md) for the plain
-cargo commands that build and flash them.
+See [`ssh-stamp-rp2350/README.md`](../ssh-stamp-rp2350/README.md) for
+flashing them over USB, without a debug probe.
 
 ## Building
 
@@ -74,6 +71,13 @@ configured per target triple in `.cargo/config.toml`):
 
 ```
 cargo xtask esp32c6-devkitc run --release
+```
+
+To get the files a release ships instead, a `.bin` for `espflash` or a
+`.uf2` for the RP2350's USB bootloader:
+
+```
+cargo xtask image --board w6300-evb-pico2 -o release-assets
 ```
 
 ## Everything CI checks

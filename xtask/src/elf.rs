@@ -12,13 +12,13 @@ use object::{File, Object, ObjectSection, ObjectSegment, ObjectSymbol};
 use std::path::Path;
 use std::str::FromStr;
 
-use crate::board::Board;
+use crate::board::{Board, ImageFormat};
 
 /// The memory footprint of a firmware.
 #[derive(Debug, Clone, Copy)]
 #[allow(clippy::struct_field_names)]
 pub struct Footprint {
-    /// The size of the ESP-IDF application image itself, headers and padding included.
+    /// The size of the application image. For ESP-IDF images, headers and padding included.
     pub flash_b: u64,
     /// The size of the internal RAM with every segment in the RAM windows.
     pub ram_b: u64,
@@ -31,6 +31,10 @@ impl Footprint {
     pub fn new(elf: &Path, board: &Board) -> Result<Footprint> {
         let data = read(elf)?;
         let file = File::parse(&*data).with_context(|| format!("parsing {}", elf.display()))?;
+        if board.platform.image == ImageFormat::Uf2 {
+            return Self::plain(&file, board, elf);
+        }
+
         let chip =
             Chip::from_str(board.soc).map_err(|_| anyhow!("unknown chip `{}`", board.soc))?;
 
@@ -40,6 +44,54 @@ impl Footprint {
             flash_b: Self::image_size(&data, board, chip, elf)?,
             ram_b,
             stack_reserved_b,
+        })
+    }
+
+    /// Measures an ELF that is flashed as linked, using the cortex-m-rt layout:
+    /// the stack is the RAM from the last segment up to `_stack_start`.
+    fn plain(file: &File, board: &Board, elf: &Path) -> Result<Footprint> {
+        let segments: Vec<_> = file
+            .segments()
+            .map(|segment| {
+                let (_, file_size) = segment.file_range();
+                (segment.address(), file_size, segment.size())
+            })
+            .collect();
+
+        Self::plain_of(&segments, Self::symbol(file, elf, "_stack_start")?, board)
+    }
+
+    /// The footprint from the extracted `(address, file size, memory size)`
+    /// segments.
+    ///
+    /// `_stack_end` is no use here: the RP2350's `memory.x` places `.end_block`
+    /// before it, which leaves it pointing into flash.
+    fn plain_of(
+        segments: &[(u64, u64, u64)],
+        stack_start: u64,
+        board: &Board,
+    ) -> Result<Footprint> {
+        let ram = || {
+            segments
+                .iter()
+                .filter(|&&(addr, _, _)| Self::window_end(addr, board.ram).is_some())
+        };
+        // `_stack_start` is one past the end of its window.
+        let (window_start, _) = board
+            .ram
+            .iter()
+            .find(|&&(_, end)| end == stack_start)
+            .context("`_stack_start` is not at the end of a RAM window")?;
+        let stack_end = ram()
+            .map(|&(addr, _, size)| addr + size)
+            .filter(|&end| end <= stack_start)
+            .fold(*window_start, u64::max);
+
+        Ok(Footprint {
+            // Initial values for RAM are stored in flash too.
+            flash_b: segments.iter().map(|&(_, file_size, _)| file_size).sum(),
+            ram_b: ram().map(|&(_, _, size)| size).sum(),
+            stack_reserved_b: stack_start - stack_end,
         })
     }
 
@@ -202,14 +254,18 @@ impl Footprint {
     ///
     /// See: <https://github.com/esp-rs/esp-hal/blob/esp-hal-v1.1.1/esp-hal/ld/sections/stack.x>
     pub fn stack_span(file: &File, elf: &Path) -> Result<(u64, u64)> {
-        let symbol = |name: &str| {
-            file.symbols()
-                .find(|symbol| symbol.name() == Ok(name))
-                .map(|symbol| symbol.address())
-                .with_context(|| format!("{}: no `{name}` symbol", elf.display()))
-        };
+        Ok((
+            Self::symbol(file, elf, "_stack_end")?,
+            Self::symbol(file, elf, "_stack_start")?,
+        ))
+    }
 
-        Ok((symbol("_stack_end")?, symbol("_stack_start")?))
+    /// The address of the `name` symbol.
+    fn symbol(file: &File, elf: &Path, name: &str) -> Result<u64> {
+        file.symbols()
+            .find(|symbol| symbol.name() == Ok(name))
+            .map(|symbol| symbol.address())
+            .with_context(|| format!("{}: no `{name}` symbol", elf.display()))
     }
 
     /// The address and size of the `name` section, if it is present.
@@ -319,6 +375,24 @@ mod tests {
             Some(0x4000_0000)
         );
         assert!(Footprint::window_end(0x4000_0000, board.ram).is_none());
+    }
+
+    #[test]
+    fn plain_footprint() {
+        let board = find("w6300-evb-pico2").unwrap();
+        let segments = [
+            (0x1000_0000, 0x1000, 0x1000),
+            // `.data`: in RAM, with its initial values in flash.
+            (0x2000_0000, 0x40, 0x40),
+            // `.bss`: RAM only.
+            (0x2000_0040, 0, 0x1000),
+        ];
+        let footprint = Footprint::plain_of(&segments, 0x2008_0000, board).unwrap();
+
+        assert_eq!(footprint.flash_b, 0x1040);
+        assert_eq!(footprint.ram_b, 0x1040);
+        assert_eq!(footprint.stack_reserved_b, 0x8_0000 - 0x1040);
+        assert!(Footprint::plain_of(&segments, 0x1000_0000, board).is_err());
     }
 
     #[test]

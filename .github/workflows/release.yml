@@ -135,27 +135,13 @@ jobs:
           ldproxy: false
           version: 1.95.0.0
 
-      - name: Build firmware
-        run: cargo xtask ${{ matrix.board.name }} build --release
-
       - name: Install espflash
         uses: taiki-e/install-action@v2
         with:
           tool: espflash
 
-      - name: Generate .bin image from ELF
-        run: |
-          mkdir -p release-assets
-          ELF_PATH="target/boards/${{ matrix.board.name }}/${{ matrix.board.triple }}/release/ssh-stamp-esp32"
-          # Mirrors xtask's flash path: the partition table is passed only for
-          # boards that declare one, and is whatever board.rs declares it to be.
-          PARTITIONS="${{ matrix.board.partitions }}"
-          args=(--chip "${{ matrix.board.soc }}")
-          if [ -n "$PARTITIONS" ]; then
-            args+=(--partition-table "$PARTITIONS")
-          fi
-          espflash save-image "${args[@]}" "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.board.name }}.bin"
-          cp "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.board.name }}.elf"
+      - name: Build firmware images
+        run: cargo xtask image --board ${{ matrix.board.name }} -o release-assets
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7

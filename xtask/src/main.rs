@@ -20,6 +20,7 @@ mod record;
 mod results;
 mod stack_probe;
 mod stats;
+mod uf2;
 mod util;
 
 #[derive(Parser)]
@@ -51,6 +52,8 @@ enum Command {
     Bmf(cmd::bmf::Args),
     /// Determine the size of a firmware build.
     Size(cmd::size::Args),
+    /// Build the files that a release ships for a board.
+    Image(cmd::image::Args),
     /// Resets the storage on board, while keeping the firmware intact.
     Reset(cmd::reset::Args),
     /// `<target> <cargo command> [args...]` forwarded to cargo.
@@ -64,6 +67,7 @@ fn main() -> Result<()> {
         Command::Bench(mut args) => cmd::bench::run(&mut args),
         Command::Bmf(args) => cmd::bmf::run(&args),
         Command::Size(args) => cmd::size::run(&args),
+        Command::Image(args) => cmd::image::run(&args),
         Command::Reset(args) => cmd::reset::run(&args),
         Command::Cargo(argv) => cmd::cargo::run(&argv),
     }

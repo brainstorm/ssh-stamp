@@ -168,7 +168,7 @@ impl PrettyState {
     }
 }
 
-/// Displays compact JSON pretty-printed; see [`PrettyState`].
+/// Displays compact JSON pretty-printed; see `PrettyState`.
 pub struct Pretty<T>(T);
 
 impl<T> Pretty<T> {

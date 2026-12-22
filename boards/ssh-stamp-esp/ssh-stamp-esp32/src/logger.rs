@@ -8,8 +8,8 @@
 //! targets with pointer-sized atomics. The ESP32-C2, C3 and S2 lack them, so
 //! they keep esp-println's own logger and plain `LEVEL - message` lines.
 //!
-//! `@BENCH` records (target [`BENCH_TARGET`]) are printed raw: the benchmark
-//! harness parses them as whitespace-separated `key=value` pairs.
+//! `@BENCH` records (target [`ssh_stamp::mem_probe::BENCH_TARGET`]) are
+//! printed raw: the benchmark harness parses them as whitespace-separated `key=value` pairs.
 
 #[cfg(target_has_atomic = "ptr")]
 use log::{Level, LevelFilter, Log, Metadata, Record};

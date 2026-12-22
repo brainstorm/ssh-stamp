@@ -41,11 +41,51 @@ impl fmt::Display for Toolchain {
     }
 }
 
+/// The file format a platform's bootloader takes.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ImageFormat {
+    /// The ESP-IDF application image, made by `espflash`.
+    EspIdf,
+    /// UF2, dropped onto the USB bootloader's drive.
+    Uf2,
+}
+
+/// What the boards and chips of one firmware crate have in common.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Platform {
+    /// The firmware package, which is also the name of its binary.
+    pub package: &'static str,
+    /// The directory of the board definition TOMLs.
+    pub boards_dir: &'static str,
+    /// The package with the on-hardware tests.
+    pub hil_package: Option<&'static str>,
+    /// How the firmware is flashed.
+    pub image: ImageFormat,
+}
+
+/// The Espressif chips.
+pub const ESP32: Platform = Platform {
+    package: "ssh-stamp-esp32",
+    boards_dir: "boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards",
+    hil_package: Some("ssh-stamp-esp32-hil"),
+    image: ImageFormat::EspIdf,
+};
+
+/// The Raspberry Pi RP2350.
+pub const RP2350: Platform = Platform {
+    package: "ssh-stamp-rp2350",
+    boards_dir: "ssh-stamp-rp2350-boards/boards",
+    hil_package: None,
+    image: ImageFormat::Uf2,
+};
+
 /// A board the firmware can be built and flashed for.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Board {
     /// The board name.
     pub name: &'static str,
+    /// The platform the board belongs to.
+    pub platform: &'static Platform,
     /// The feature that selects the board's pins.
     pub feature: &'static str,
     /// The `SoC` for this board.
@@ -56,8 +96,6 @@ pub struct Board {
     pub toolchain: Toolchain,
     /// For xtensa, adds `-Z build-std=core,alloc`.
     pub build_std: bool,
-    /// Set to `true` for RISC-V boards, `false` for Xtensa.
-    pub riscv: bool,
     /// The inclusive start and exclusive end address windows for the internal RAM.
     pub ram: &'static [(u64, u64)],
     /// The partition table to build for.
@@ -74,6 +112,8 @@ pub struct Board {
 pub struct Chip {
     /// The chip name, which is also the cargo feature that selects it.
     pub name: &'static str,
+    /// The platform the chip belongs to.
+    pub platform: &'static Platform,
     /// The rust target.
     pub target: &'static str,
     /// The toolchain that builds this target.
@@ -129,16 +169,20 @@ const ESP32S3_RAM: &[(u64, u64)] = &[
     (0x600F_E000, 0x6010_0000),
 ];
 
+/// The RAM regions of the RP2350: the striped banks, then the two direct ones.
+/// Must match `ssh-stamp-rp2350/memory.x`.
+const RP2350_RAM: &[(u64, u64)] = &[(0x2000_0000, 0x2008_0000), (0x2008_0000, 0x2008_2000)];
+
 /// Every board supported by the xtask.
 pub const BOARDS: &[Board] = &[
     Board {
         name: "esp32c5-devkitc",
+        platform: &ESP32,
         feature: "board-esp32c5-devkitc",
         soc: "esp32c5",
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: ESP32C5_RAM,
         partitions: Some(PARTITIONS),
         max_flash_kib: None,
@@ -146,12 +190,12 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32c6-devkitc",
+        platform: &ESP32,
         feature: "board-esp32c6-devkitc",
         soc: "esp32c6",
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: ESP32C6_RAM,
         partitions: Some(PARTITIONS),
         max_flash_kib: Some(1152),
@@ -159,12 +203,12 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32c61-devkitc",
+        platform: &ESP32,
         feature: "board-esp32c61-devkitc",
         soc: "esp32c61",
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: ESP32C61_RAM,
         partitions: Some(PARTITIONS),
         max_flash_kib: None,
@@ -172,12 +216,12 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32-s2-saola",
+        platform: &ESP32,
         feature: "board-esp32-s2-saola",
         soc: "esp32s2",
         target: "xtensa-esp32s2-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
-        riscv: false,
         ram: ESP32S2_RAM,
         partitions: None,
         max_flash_kib: None,
@@ -185,14 +229,27 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "waveshare-esp32-s3-touch-lcd-43",
+        platform: &ESP32,
         feature: "board-waveshare-esp32-s3-touch-lcd-43",
         soc: "esp32s3",
         target: "xtensa-esp32s3-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
-        riscv: false,
         ram: ESP32S3_RAM,
         partitions: Some(PARTITIONS),
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "w6300-evb-pico2",
+        platform: &RP2350,
+        feature: "board-w6300-evb-pico2",
+        soc: "rp2350",
+        target: "thumbv8m.main-none-eabihf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        ram: RP2350_RAM,
+        partitions: None,
         max_flash_kib: None,
         max_ram_kib: None,
     },
@@ -204,51 +261,66 @@ pub const BOARDS: &[Board] = &[
 pub const CHIPS: &[Chip] = &[
     Chip {
         name: "esp32",
+        platform: &ESP32,
         target: "xtensa-esp32-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "esp32c2",
+        platform: &ESP32,
         target: "riscv32imc-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c3",
+        platform: &ESP32,
         target: "riscv32imc-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c5",
+        platform: &ESP32,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c6",
+        platform: &ESP32,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c61",
+        platform: &ESP32,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32s2",
+        platform: &ESP32,
         target: "xtensa-esp32s2-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "esp32s3",
+        platform: &ESP32,
         target: "xtensa-esp32s3-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
+    },
+    Chip {
+        name: "rp2350",
+        platform: &RP2350,
+        target: "thumbv8m.main-none-eabihf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
     },
 ];
 
@@ -356,7 +428,7 @@ impl Target {
             "--target".into(),
             self.triple().into(),
             "-p".into(),
-            "ssh-stamp-esp32".into(),
+            self.platform().package.into(),
         ];
 
         if let Target::Chip(_) = self {
@@ -393,6 +465,7 @@ impl Target {
         let toolchain = self.toolchain().cargo_arg();
         let triple = self.triple();
         let features = self.feature_args();
+        let package = self.platform().package;
         let format = "{p}";
 
         let metadata = cmd!(
@@ -404,7 +477,7 @@ impl Target {
         .context("cargo metadata failed")?;
         let tree = cmd!(
             sh,
-            "cargo {toolchain...} tree --target {triple} -p ssh-stamp-esp32 {features...} -e normal --prefix none --format {format}"
+            "cargo {toolchain...} tree --target {triple} -p {package} {features...} -e normal --prefix none --format {format}"
         )
         .quiet()
         .read()
@@ -417,6 +490,14 @@ impl Target {
         }
         arguments.extend(self.feature_args());
         Ok(arguments)
+    }
+
+    /// The platform the target belongs to.
+    fn platform(&self) -> &'static Platform {
+        match self {
+            Target::Board(board) => board.platform,
+            Target::Chip(chip) => chip.platform,
+        }
     }
 
     /// The rust target triple.
@@ -452,12 +533,15 @@ impl Target {
     }
 
     /// The cargo arguments that select the HIL test crate for this target.
-    pub fn hil_selection_args(&self) -> Vec<String> {
+    ///
+    /// `None` if the platform has no such tests.
+    pub fn hil_selection_args(&self) -> Option<Vec<String>> {
+        let package = self.platform().hil_package?;
         let mut arguments = vec![
             "--target".into(),
             self.triple().into(),
             "-p".into(),
-            "ssh-stamp-esp32-hil".into(),
+            package.into(),
             "--release".into(),
             "--no-default-features".into(),
             "--features".into(),
@@ -473,7 +557,7 @@ impl Target {
             arguments.push("panic-abort-tests".into());
         }
 
-        arguments
+        Some(arguments)
     }
 
     /// The environment variable that overrides the cargo runner.
@@ -534,7 +618,7 @@ impl Board {
         self.target_dir()
             .join(self.target)
             .join(Self::profile_dir(profile))
-            .join("ssh-stamp-esp32")
+            .join(self.platform.package)
     }
 
     /// The cargo arguments used by `build` and `bloat`.
@@ -547,9 +631,9 @@ impl Board {
             "--target-dir".into(),
             self.target_dir().display().to_string(),
             "-p".into(),
-            "ssh-stamp-esp32".into(),
+            self.platform.package.into(),
             "--bin".into(),
-            "ssh-stamp-esp32".into(),
+            self.platform.package.into(),
             "--no-default-features".into(),
             "--features".into(),
             features.into(),
@@ -627,9 +711,15 @@ impl Board {
         }
     }
 
+    /// The `espflash` arguments that select the partition table, if any.
+    pub fn partition_args(&self) -> Vec<String> {
+        self.partitions
+            .map_or_default(|table| vec!["--partition-table".into(), table.into()])
+    }
+
     /// The UART pins from the board's TOML definition.
     pub fn uart_pins(&self) -> Result<UartPins> {
-        Ok(BoardToml::from_workspace(self.name)?.uarts_pins())
+        Ok(BoardToml::from_workspace(self)?.uarts_pins())
     }
 }
 
@@ -646,13 +736,10 @@ impl BoardToml {
     }
 
     /// Create the board configuration from the workspace definition.
-    pub fn from_workspace(name: &str) -> Result<BoardToml> {
+    pub fn from_workspace(board: &Board) -> Result<BoardToml> {
         let path = workspace_root()
-            .join("boards")
-            .join("ssh-stamp-esp")
-            .join("ssh-stamp-esp32-boards")
-            .join("boards")
-            .join(format!("{name}.toml"));
+            .join(board.platform.boards_dir)
+            .join(format!("{}.toml", board.name));
         let definition = fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
 
@@ -738,6 +825,31 @@ mod tests {
     fn uart_pins_from_the_board_toml() {
         let board = find("esp32c6-devkitc").unwrap();
         assert_eq!(board.uart_pins().unwrap(), UartPins { rx: 10, tx: 11 });
+
+        for board in BOARDS {
+            assert!(board.uart_pins().is_ok(), "{}", board.name);
+        }
+    }
+
+    #[test]
+    fn platforms_select_their_own_packages() {
+        let rp2350 = Target::find("w6300-evb-pico2").unwrap();
+        assert!(
+            rp2350
+                .selection_args()
+                .iter()
+                .any(|arg| arg == "ssh-stamp-rp2350")
+        );
+        assert!(rp2350.hil_selection_args().is_none());
+
+        let esp32 = Target::find("esp32c6").unwrap();
+        assert!(
+            esp32
+                .hil_selection_args()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "ssh-stamp-esp32-hil")
+        );
     }
 
     #[test]

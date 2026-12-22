@@ -7,7 +7,7 @@
 //! This builds, flashes and runs SSH sessions to capture `@BENCH` lines. These results
 //! are written as JSON.
 
-use crate::board::{self, Board};
+use crate::board::{self, Board, ImageFormat};
 use crate::cmd::{self, BENCH_FEATURES};
 use crate::device::{self, Mac, Serial, SshAuth};
 use crate::elf::StackRegion;
@@ -93,6 +93,13 @@ impl Args {
 }
 
 pub fn run(args: &mut Args) -> Result<()> {
+    if args.board.platform.image != ImageFormat::EspIdf {
+        bail!(
+            "{}: the benchmark flashes over espflash and connects over Wi-Fi, so it needs an ESP32 board",
+            args.board.name
+        );
+    }
+
     let port = Serial::resolve_port(args.port.as_deref())?;
     let features = features(args.board);
 

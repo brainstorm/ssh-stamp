@@ -22,14 +22,12 @@ pub struct Args {
 struct BoardEntry {
     /// The board name, which is also the `cargo xtask <target>` argument.
     name: &'static str,
-    /// The `SoC`, which is what `espflash --chip` takes.
+    /// The `SoC` on the board.
     soc: &'static str,
     /// The rust target, one component of the build output path.
     triple: &'static str,
     /// Whether the board needs the xtensa toolchain instead of nightly.
     xtensa: bool,
-    /// The partition table to flash with, empty when the board declares none.
-    partitions: &'static str,
 }
 
 /// A chip, which builds the library only and so has no image to flash.
@@ -62,10 +60,7 @@ impl Targets {
                     name: board.name,
                     soc: board.soc,
                     triple: board.target,
-                    xtensa: !board.riscv,
-                    // An empty string rather than null: the workflow tests this
-                    // with `[ -n ... ]` after expression interpolation.
-                    partitions: board.partitions.unwrap_or_default(),
+                    xtensa: board.toolchain == Toolchain::Esp,
                 })
                 .collect(),
             chips: board::CHIPS
@@ -122,9 +117,6 @@ mod tests {
             assert_eq!(entry.soc, board.soc);
             assert_eq!(entry.triple, board.target);
             assert_eq!(entry.xtensa, board.toolchain == Toolchain::Esp);
-            // Empty exactly when the board declares no partition table, so the
-            // workflow can branch on emptiness alone.
-            assert_eq!(entry.partitions.is_empty(), board.partitions.is_none());
         }
     }
 

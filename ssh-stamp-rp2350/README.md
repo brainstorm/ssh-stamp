@@ -20,22 +20,18 @@ UART out, over **wired Ethernet** via the onboard WIZnet W6300.
 ## Prerequisites
 
 ```
-rustup target add thumbv8m.main-none-eabihf
-cargo install probe-rs-tools --locked   # SWD flashing + logs
-# or, for drag-and-drop flashing without a probe:
-cargo install elf2uf2-rs --locked
+cargo install probe-rs-tools --locked   # SWD flashing + logs, optional
 ```
 
 ## Build and flash
 
-This port is not wired into the workspace's `xtask` runner yet, so build
-it with plain cargo. The `thumbv8m.main-none-eabihf` runner in
+The `thumbv8m.main-none-eabihf` runner in
 `.cargo/config.toml` is probe-rs, so `cargo run` flashes and attaches over
 SWD:
 
 ```
-cargo build --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf
-cargo run   --release -p ssh-stamp-rp2350 --target thumbv8m.main-none-eabihf
+cargo xtask w6300-evb-pico2 build --release
+cargo xtask w6300-evb-pico2 run --release
 ```
 
 Logs come out of the Pico 2's **USB port as a CDC serial device**, so no
@@ -49,21 +45,22 @@ There is a deliberate 2-second pause after boot so the host has time to
 enumerate the port before the first log line.
 
 Without a probe, flash over BOOTSEL: hold BOOTSEL while plugging USB (or
-send `b` on the log port of a running board), then load the ELF. Use
-`picotool`; `elf2uf2-rs` tags its blocks with the RP2040 family ID, which
-the RP2350 boot ROM rejects:
+send `b` on the log port of a running board), then copy the UF2 onto the
+drive that appears. Releases ship it; to build it yourself:
 
 ```
-picotool load -x target/thumbv8m.main-none-eabihf/release/ssh-stamp-rp2350
+cargo xtask image --board w6300-evb-pico2    # release-assets/ssh-stamp-w6300-evb-pico2.uf2
 ```
+
+`picotool load -x` with the ELF works too. `elf2uf2-rs` does not: it tags its
+blocks with the RP2040 family ID, which the RP2350 boot ROM rejects.
 
 ## Pinout
 
 Pins live in the [`ssh-stamp-rp2350-boards`](../ssh-stamp-rp2350-boards)
 BSP crate. Each PCB is one `boards/*.toml`, and `build.rs` generates the `take_uart_pins!`,
 `take_ethernet_pins!` and `select_board!` macros the binary uses; nothing
-here hard-codes a GPIO number. `cargo doc -p ssh-stamp-rp2350-boards
---target thumbv8m.main-none-eabihf --features board-w6300-evb-pico2`
+here hard-codes a GPIO number. `cargo xtask w6300-evb-pico2 doc --no-deps`
 renders the generated board catalog on the crate's front page.
 
 | Signal         | GPIO | How it is driven                              |
