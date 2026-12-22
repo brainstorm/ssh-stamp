@@ -12,9 +12,10 @@ MEMORY {
     /*
      * Pico 2 (and this board) ship 4 MiB. Larger parts simply leave the
      * remainder unused. The last 4 KiB sector holds the ssh-stamp config
-     * (see flash.rs::CONFIG_SECTOR), so keep the image below that.
+     * (see flash.rs::CONFIG_SECTOR), so it is left out: an image that grew
+     * into it fails to link.
      */
-    FLASH : ORIGIN = 0x10000000, LENGTH = 4096K
+    FLASH : ORIGIN = 0x10000000, LENGTH = 4092K
     /*
      * RAM banks SRAM0-SRAM7, striped for even load.
      */

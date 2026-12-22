@@ -32,7 +32,6 @@ use heapless::String;
 use log::{debug, error, warn};
 use ssh_stamp::config::{SSHStampConfig, UartPins};
 use ssh_stamp::platform::PlatformServices;
-use ssh_stamp::store;
 use ssh_stamp::{
     app,
     mem_probe::{self, Checkpoint},
@@ -80,25 +79,20 @@ async fn main(spawner: Spawner) -> ! {
     // On first boot this mints the SSH host key and the WiFi PSK from the
     // boot time entropy source started in `boot!`.
     debug!("Loading config");
-    let flash_config = {
-        let Some(flash_storage_guard) = flash::get_flash_n_buffer() else {
-            panic!("Could not acquire flash storage lock");
-        };
-        let mut fb = flash_storage_guard.lock().await;
-        let (flash_storage, buf) = fb.split_ref_mut();
-        store::load_or_create(flash_storage, buf, mac_address(), uart_pins)
-    }
-    // Deliberately fatal. `load_or_create` only errors when a config *is*
-    // present but fails its version or integrity check; recreating one there
-    // would regenerate the host key (breaking client host-key pinning) and
-    // reopen the unauthenticated first-login window. Refusing to boot is the
-    // safe side of that trade. Recover by erasing the config sector, e.g.
-    // `espflash erase-region 0x9000 0x1000`, which makes the next boot mint a
-    // fresh config.
-    .expect(
-        "Stored config is present but invalid; refusing to overwrite it. \
+    let flash_config = flash::CONFIG_STORE
+        .load_or_create(mac_address(), uart_pins)
+        .await
+        // Deliberately fatal. `load_or_create` only errors when a config *is*
+        // present but fails its version or integrity check; recreating one there
+        // would regenerate the host key (breaking client host-key pinning) and
+        // reopen the unauthenticated first-login window. Refusing to boot is the
+        // safe side of that trade. Recover by erasing the config sector, e.g.
+        // `espflash erase-region 0x9000 0x1000`, which makes the next boot mint a
+        // fresh config.
+        .expect(
+            "Stored config is present but invalid; refusing to overwrite it. \
          Erase the config sector (espflash erase-region 0x9000 0x1000) to reprovision.",
-    );
+        );
 
     // Line settings for the bridge; the UART task is configured with them
     // below, so `SSH_STAMP_UART_*` changes take effect on the next boot.

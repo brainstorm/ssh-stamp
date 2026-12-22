@@ -151,3 +151,4 @@ pub mod serial;
 pub mod serve;
 pub mod settings;
 pub mod store;
+pub mod uart;

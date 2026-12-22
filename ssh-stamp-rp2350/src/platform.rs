@@ -8,10 +8,9 @@ use core::future::{Future, ready};
 
 use ssh_stamp::config::SSHStampConfig;
 use ssh_stamp::platform::PlatformServices;
-use ssh_stamp::store;
 use ssh_stamp_hal::{FlashError, HalError, OtaActions};
 
-use crate::flash;
+use crate::flash::CONFIG_STORE;
 use crate::uart::UART_SIGNAL;
 
 /// Zero-sized handle through which the app layer reaches RP2350 services.
@@ -34,12 +33,7 @@ impl PlatformServices for Rp2350Platform {
     type OtaWriter = Rp2350OtaWriter;
 
     async fn save_config(&self, config: &SSHStampConfig) -> Result<(), HalError> {
-        let Some(guard) = flash::get_flash_n_buffer() else {
-            return Err(HalError::Flash(FlashError::InternalError));
-        };
-        let mut view = guard.lock().await;
-        let (flash, buf) = view.split_ref_mut();
-        store::save(flash, buf, config).map_err(|_| HalError::Flash(FlashError::Write))
+        CONFIG_STORE.save(config).await
     }
 
     fn reset(&self) -> ! {

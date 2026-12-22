@@ -12,6 +12,7 @@ use ssh_key::sha2::Digest;
 
 use log::{debug, error, warn};
 
+use ssh_stamp_hal::{FlashError, HalError};
 use sunset::error::Error as SunsetError;
 use sunset_async::SunsetMutex;
 
@@ -108,6 +109,43 @@ impl<S: 'static> ConfigStoreCell<S> {
     #[must_use]
     pub fn get(&self) -> Option<&SunsetMutex<ConfigStore<S>>> {
         self.cell.try_get()
+    }
+}
+
+impl<S: NorFlash + 'static> ConfigStoreCell<S> {
+    /// Runs [`load_or_create`] on the installed storage.
+    ///
+    /// # Errors
+    ///
+    /// As [`load_or_create`], or if [`init`](Self::init) has not run.
+    pub async fn load_or_create(
+        &self,
+        default_mac: [u8; 6],
+        default_uart_pins: UartPins,
+    ) -> Result<SSHStampConfig, SunsetError> {
+        let Some(store) = self.get() else {
+            return Err(SunsetError::msg("config store not initialised"));
+        };
+        let mut store = store.lock().await;
+        let (storage, buf) = store.split_ref_mut();
+        load_or_create(storage, buf, default_mac, default_uart_pins)
+    }
+
+    /// Runs [`save`] on the installed storage, as
+    /// [`PlatformServices::save_config`](crate::platform::PlatformServices::save_config)
+    /// wants it.
+    ///
+    /// # Errors
+    ///
+    /// [`HalError::Flash`] if the write fails or [`init`](Self::init) has not
+    /// run.
+    pub async fn save(&self, config: &SSHStampConfig) -> Result<(), HalError> {
+        let Some(store) = self.get() else {
+            return Err(HalError::Flash(FlashError::InternalError));
+        };
+        let mut store = store.lock().await;
+        let (storage, buf) = store.split_ref_mut();
+        save(storage, buf, config).map_err(|_| HalError::Flash(FlashError::Write))
     }
 }
 

@@ -2,24 +2,24 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! PIO SPI bus for the W6300, timed for read margin.
+//! SPI mode 0 master on a PIO state machine, on any pins, timed for read
+//! margin at high clocks.
 //!
 //! embassy-rp's generic PIO SPI samples MISO on the rising SCK edge, half a
-//! period after the W6300 starts driving the bit, through the GPIO input
+//! period after the peripheral starts driving the bit, through the GPIO input
 //! synchroniser (two system clocks, ~13 ns at 150 MHz) and with SCK at the
-//! default slow slew rate. On the W6300-EVB-Pico2 that stops reading
-//! correctly between 15 and 15.5 MHz, a fifth of the chip's 75 MHz rating.
-//!
-//! This bus is SPI mode 0 like that one, but:
+//! default slow slew rate. This bus is mode 0 like that one, but:
 //!
 //! - samples MISO on the *falling* edge that ends each bit, a full SCK period
-//!   after the W6300 started driving it. The chip changes its output on the
-//!   falling edge, and the sample is taken as that edge leaves the pin, so
-//!   the old bit is still on the wire. This is what `WIZnet`'s own RP2350
-//!   driver does;
+//!   after the peripheral started driving it. A mode 0 peripheral changes its
+//!   output on the falling edge, and the sample is taken as that edge leaves
+//!   the pin, so the old bit is still on the wire;
 //! - bypasses the input synchroniser on MISO. The clock and the data are
 //!   both ours, so there is nothing to synchronise;
 //! - drives SCK and MOSI at 12 mA with fast slew.
+//!
+//! The peripheral must hold each bit until the falling edge reaches it, which
+//! mode 0 parts do. How fast a given chip can go is for its own module to say.
 //!
 //! Only the bus is here; chip select stays with `ExclusiveDevice`.
 
@@ -42,14 +42,14 @@ const CYCLES_PER_BIT: u32 = 4;
 const POLLED_MAX: usize = 16;
 
 /// A PIO state machine driving SCK and MOSI and sampling MISO.
-pub struct W6300PioSpi<'d, P: Instance, const SM: usize> {
+pub struct PioSpi<'d, P: Instance, const SM: usize> {
     sm: StateMachine<'d, P, SM>,
     tx_dma: dma::Channel<'d>,
     rx_dma: dma::Channel<'d>,
     sck_hz: u32,
 }
 
-impl<'d, P: Instance, const SM: usize> W6300PioSpi<'d, P, SM> {
+impl<'d, P: Instance, const SM: usize> PioSpi<'d, P, SM> {
     /// Takes over a state machine and three pins.
     ///
     /// SCK runs at the fastest whole-number division of the system clock
@@ -66,14 +66,14 @@ impl<'d, P: Instance, const SM: usize> W6300PioSpi<'d, P, SM> {
         max_hz: u32,
     ) -> Self {
         // Each bit: drive MOSI with SCK low, hold SCK high for two cycles
-        // (the W6300 samples MOSI on the rise), then lower SCK in the same
-        // cycle that samples MISO. That sample sees the bit the chip
+        // (the peripheral samples MOSI on the rise), then lower SCK in the same
+        // cycle that samples MISO. That sample sees the bit the peripheral
         // launched on the previous falling edge; the new edge has not
-        // reached the chip yet.
+        // reached the peripheral yet.
         //
         // Autopush is off on purpose. An `in` that autopushes stalls when
         // the RX FIFO is full, and a stalled `in` samples late, after the
-        // chip has moved on to the next bit. The explicit `push block`
+        // peripheral has moved on to the next bit. The explicit `push block`
         // stalls instead, with SCK low and the bit already taken. `out`
         // stalls on an empty TX FIFO, also with SCK low, so the clock only
         // runs while there is data.
@@ -189,11 +189,11 @@ impl<'d, P: Instance, const SM: usize> W6300PioSpi<'d, P, SM> {
     }
 }
 
-impl<P: Instance, const SM: usize> embedded_hal_async::spi::ErrorType for W6300PioSpi<'_, P, SM> {
+impl<P: Instance, const SM: usize> embedded_hal_async::spi::ErrorType for PioSpi<'_, P, SM> {
     type Error = Infallible;
 }
 
-impl<P: Instance, const SM: usize> embedded_hal_async::spi::SpiBus<u8> for W6300PioSpi<'_, P, SM> {
+impl<P: Instance, const SM: usize> embedded_hal_async::spi::SpiBus<u8> for PioSpi<'_, P, SM> {
     async fn read(&mut self, words: &mut [u8]) -> Result<(), Infallible> {
         let len = words.len();
         self.exchange(Some(words), None, len).await;

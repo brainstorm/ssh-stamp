@@ -28,8 +28,8 @@ pub enum CtrlD {
 /// Platform-agnostic buffered serial bridge.
 ///
 /// The serial bridge is the inner loop that pumps bytes between the SSH
-/// channel and the target UART. Every platform provides a concrete type
-/// implementing this trait (ESP32: `ssh_stamp_esp32::BufferedUart`).
+/// channel and the target UART. Ports normally
+/// use the shared [`BufferedUart`](crate::uart::BufferedUart).
 ///
 /// `read`/`write` take `&self` (not `&mut self`) because the bridge splits
 /// each direction into its own future and runs them concurrently via

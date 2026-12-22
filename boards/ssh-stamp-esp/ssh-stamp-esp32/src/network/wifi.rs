@@ -477,15 +477,14 @@ pub async fn dhcp_server(stack: Stack<'static>, cidr: Ipv4Cidr) {
     let mut options = ServerOptions::new(ip, Some(&mut gw_buf));
     options.subnet = Some(ipv4::netmask(cidr));
 
+    let (range_start, range_end) = ipv4::lease_range(ip);
+
     loop {
-        if let Err(e) = io::server::run(
-            &mut Server::<_, 64>::new_with_et(ip),
-            &options,
-            &mut bound_socket,
-            &mut buf,
-        )
-        .await
-        {
+        let mut server = Server::<_, 64>::new_with_et(ip);
+        server.range_start = range_start;
+        server.range_end = range_end;
+
+        if let Err(e) = io::server::run(&mut server, &options, &mut bound_socket, &mut buf).await {
             error!("DHCP server error: {e:?}");
         }
         Timer::after(Duration::from_millis(500)).await;

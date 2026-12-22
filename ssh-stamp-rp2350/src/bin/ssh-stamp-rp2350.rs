@@ -29,14 +29,14 @@ use embassy_time::{Delay, Timer};
 use embassy_usb_logger::ReceiverHandler as _;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use log::{debug, error, info};
+use ssh_stamp::app;
 use ssh_stamp::config::{SSHStampConfig, UartPins};
 use ssh_stamp::platform::PlatformServices;
-use ssh_stamp::{app, store};
 use ssh_stamp_hal::NetworkProviderHal;
-use ssh_stamp_rp2350::pio_spi::W6300PioSpi;
 use ssh_stamp_rp2350::{
-    BufferedUart, Rp2350Platform, UART_BUF, W6300Ethernet, flash, net, rng, uart_task,
+    BufferedUart, Rp2350Platform, UART_BUF, W6300Ethernet, flash, rng, uart_config, uart_task,
 };
+use ssh_stamp_rp2350::{pio_spi::PioSpi, w6300};
 use ssh_stamp_rp2350_boards::Board;
 use static_cell::{ConstStaticCell, StaticCell};
 use sunset_async::SunsetMutex;
@@ -154,20 +154,19 @@ async fn main(spawner: Spawner) -> ! {
     };
 
     debug!("Loading config");
-    let flash_config = {
-        let Some(guard) = flash::get_flash_n_buffer() else {
-            panic!("Could not acquire flash storage lock");
-        };
-        let mut view = guard.lock().await;
-        let (storage, buf) = view.split_ref_mut();
-        store::load_or_create(storage, buf, mac, uart_pins)
-    }
-    .expect("Could not load or create SSHStampConfig");
+    let flash_config = flash::CONFIG_STORE
+        .load_or_create(mac, uart_pins)
+        .await
+        .expect("Could not load or create SSHStampConfig");
+
+    // Line settings for the bridge. The UART is configured once, below, so
+    // `SSH_STAMP_UART_*` changes take effect on the next boot.
+    let uart_params = flash_config.uart_params;
 
     static CONFIG: StaticCell<SunsetMutex<SSHStampConfig>> = StaticCell::new();
     let config: &'static SunsetMutex<SSHStampConfig> = CONFIG.init(SunsetMutex::new(flash_config));
 
-    // The bridged UART: GPIO0/1 at 115200 8N1.
+    // The bridged UART, on GPIO0/1.
     static TX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
     static RX_BUF: StaticCell<[u8; 256]> = StaticCell::new();
     let uart = RpBufferedUart::new(
@@ -177,7 +176,7 @@ async fn main(spawner: Spawner) -> ! {
         Irqs,
         TX_BUF.init([0u8; 256]),
         RX_BUF.init([0u8; 256]),
-        embassy_rp::uart::Config::default(),
+        uart_config(uart_params),
     );
 
     let uart_buf = UART_BUF.init(BufferedUart::new());
@@ -189,7 +188,7 @@ async fn main(spawner: Spawner) -> ! {
         ssh_stamp_rp2350_boards::take_ethernet_pins!(p);
 
     let mut pio = Pio::new(p.PIO0, Irqs);
-    let spi_bus = W6300PioSpi::new(
+    let spi_bus = PioSpi::new(
         &mut pio.common,
         pio.sm0,
         sck_pin,
@@ -197,7 +196,7 @@ async fn main(spawner: Spawner) -> ! {
         io1_pin,
         dma::Channel::new(p.DMA_CH0, Irqs),
         dma::Channel::new(p.DMA_CH1, Irqs),
-        net::W6300_SPI_CLK_HZ,
+        w6300::W6300_SPI_CLK_HZ,
     );
     let cs = Output::new(cs_pin, Level::High);
     let spi = ExclusiveDevice::new(spi_bus, cs, Delay).expect("CS pin accepted");
@@ -222,7 +221,7 @@ async fn main(spawner: Spawner) -> ! {
         Ok(stack) => stack,
         Err(e) => {
             error!("Ethernet bring-up failed: {e:?}");
-            error!("Check the RJ45 cable, then SPI wiring/clock (see net.rs)");
+            error!("Check the RJ45 cable, then SPI wiring/clock (see w6300.rs)");
             platform.reset();
         }
     };

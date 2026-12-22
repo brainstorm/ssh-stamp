@@ -25,17 +25,17 @@ use sunset_async::SunsetMutex;
 /// port; only the storage type is ESP-specific.
 pub type FlashBuffer = ConfigStore<FlashStorage<'static>>;
 
-/// Flash storage singleton
-static FLASH_STORAGE: ConfigStoreCell<FlashStorage<'static>> = ConfigStoreCell::new();
+/// The config store singleton, also the OTA writer's way to the flash.
+pub static CONFIG_STORE: ConfigStoreCell<FlashStorage<'static>> = ConfigStoreCell::new();
 
 /// Initialize flash storage
 pub fn init(flash: FLASH<'static>) {
-    FLASH_STORAGE.init(FlashStorage::new(flash));
+    CONFIG_STORE.init(FlashStorage::new(flash));
 }
 
 /// Get flash storage and buffer
 pub fn get_flash_n_buffer() -> Option<&'static SunsetMutex<FlashBuffer>> {
-    FLASH_STORAGE.get()
+    CONFIG_STORE.get()
 }
 
 /// OTA writer for ESP32

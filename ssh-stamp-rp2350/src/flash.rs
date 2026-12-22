@@ -12,8 +12,7 @@
 use embassy_rp::Peri;
 use embassy_rp::flash::{Blocking, ERASE_SIZE, Flash};
 use embassy_rp::peripherals::FLASH;
-use ssh_stamp::store::{ConfigStore, ConfigStoreCell, ConfigWindow};
-use sunset_async::SunsetMutex;
+use ssh_stamp::store::{ConfigStoreCell, ConfigWindow};
 
 /// Declared flash size. The Pico 2 ships 4 MiB; larger parts just leave the
 /// remainder unused. Must match `memory.x`.
@@ -27,17 +26,9 @@ const _: () = assert!(CONFIG_SECTOR as usize == FLASH_SIZE - ERASE_SIZE);
 pub type ConfigFlash = ConfigWindow<Flash<'static, FLASH, Blocking, FLASH_SIZE>>;
 
 /// This port's config store.
-pub type FlashBuffer = ConfigStore<ConfigFlash>;
-
-static FLASH_STORAGE: ConfigStoreCell<ConfigFlash> = ConfigStoreCell::new();
+pub static CONFIG_STORE: ConfigStoreCell<ConfigFlash> = ConfigStoreCell::new();
 
 /// Initialise config storage. Call once, early in boot.
 pub fn init(flash: Peri<'static, FLASH>) {
-    FLASH_STORAGE.init(ConfigWindow::new(Flash::new_blocking(flash), CONFIG_SECTOR));
-}
-
-/// Access the config storage initialised by [`init`].
-#[must_use]
-pub fn get_flash_n_buffer() -> Option<&'static SunsetMutex<FlashBuffer>> {
-    FLASH_STORAGE.get()
+    CONFIG_STORE.init(ConfigWindow::new(Flash::new_blocking(flash), CONFIG_SECTOR));
 }

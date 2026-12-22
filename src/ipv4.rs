@@ -26,8 +26,8 @@ pub const MIN_PREFIX: u8 = 8;
 
 /// Narrowest prefix accepted.
 ///
-/// The `WiFi` access point's DHCP server leases `.50`–`.200` of its address's
-/// `/24`, so a narrower subnet would hand out addresses outside it.
+/// The `WiFi` access point's DHCP server leases from its address's `/24` (see
+/// [`lease_range`]), so a narrower subnet would hand out addresses outside it.
 pub const MAX_PREFIX: u8 = 24;
 
 /// Prefix assumed when an address is given without one.
@@ -170,6 +170,26 @@ pub fn fallback_config() -> StaticConfigV4 {
     }
 }
 
+/// The first and last address the access point's DHCP server may lease.
+///
+/// `.50`–`.200` of `server`'s `/24`. If `server` itself lies in there, only
+/// the longer stretch on one side of it, so its own address is never leased.
+#[must_use]
+pub const fn lease_range(server: Ipv4Addr) -> (Ipv4Addr, Ipv4Addr) {
+    const FIRST: u8 = 50;
+    const LAST: u8 = 200;
+
+    let [a, b, c, host] = server.octets();
+    let (first, last) = if host < FIRST || host > LAST {
+        (FIRST, LAST)
+    } else if host - FIRST > LAST - host {
+        (FIRST, host - 1)
+    } else {
+        (host + 1, LAST)
+    };
+    (Ipv4Addr::new(a, b, c, first), Ipv4Addr::new(a, b, c, last))
+}
+
 /// The subnet mask for `cidr`, e.g. `255.255.255.0` for a `/24`.
 #[must_use]
 pub fn netmask(cidr: Ipv4Cidr) -> Ipv4Addr {
@@ -257,6 +277,25 @@ mod tests {
         assert_eq!(parse_env("10.0.2.50/24,10.0.2.50"), None);
         assert_eq!(parse_env("10.0.2.50/24,nope"), None);
         assert_eq!(parse_env("10.0.2.300"), None);
+    }
+
+    #[test]
+    fn lease_range_never_contains_the_server() {
+        let hosts = |host| {
+            let (first, last) = lease_range(Ipv4Addr::new(10, 0, 2, host));
+            assert_eq!(first.octets()[..3], [10, 0, 2]);
+            assert_eq!(last.octets()[..3], [10, 0, 2]);
+            (first.octets()[3], last.octets()[3])
+        };
+        assert_eq!(hosts(1), (50, 200));
+        assert_eq!(hosts(50), (51, 200));
+        assert_eq!(hosts(200), (50, 199));
+        for host in 0..=255 {
+            let (first, last) = hosts(host);
+            assert!(!(first..=last).contains(&host));
+            // At least the 64 leases the server has room for.
+            assert!(last - first >= 64);
+        }
     }
 
     #[test]

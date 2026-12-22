@@ -27,11 +27,19 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Duration, with_timeout};
 use log::{debug, error, warn};
+use sha2::{Digest, Sha256};
 use ssh_stamp_hal::HalError;
 use zeroize::Zeroizing;
 
-/// Bytes of TRNG output per (re)seed: `ChaCha20`'s full 256-bit key.
-const SEED_LEN: usize = 32;
+/// The DRBG's key: `ChaCha20`'s full 256 bits.
+const KEY_LEN: usize = 32;
+
+/// Raw TRNG bytes per (re)seed.
+///
+/// Twice the key size, because raw TRNG bits are not quite uniform: the
+/// RP2350 datasheet expects some output to fail the NIST tests. [`mix`]
+/// hashes them down to a key, as the boot ROM does with its own TRNG reads.
+const SEED_LEN: usize = 2 * KEY_LEN;
 
 /// DRBG output between reseeds.
 ///
@@ -139,19 +147,21 @@ async fn read_trng(trng: &mut Trng<'static, TRNG>) -> Result<Zeroizing<[u8; SEED
     Ok(fresh)
 }
 
-/// Replaces the DRBG with one keyed on `fresh` XOR the old DRBG's output,
-/// so a reseed can only add entropy, never discard it.
+/// Rekeys the DRBG with `SHA-256(old DRBG output || fresh)`.
+///
+/// Hashing in the old output means a poor TRNG read cannot leave the DRBG
+/// weaker than it was. On the first seed there is no old output.
 fn mix(fresh: &[u8; SEED_LEN]) {
     STATE.lock(|state| {
         let mut state = state.borrow_mut();
-        let mut key = Zeroizing::new(*fresh);
+        let mut hash = Sha256::new();
         if let Some(rng) = state.rng.as_mut() {
-            let mut old = Zeroizing::new([0u8; SEED_LEN]);
+            let mut old = Zeroizing::new([0u8; KEY_LEN]);
             rng.fill_bytes(&mut *old);
-            for (k, o) in key.iter_mut().zip(old.iter()) {
-                *k ^= o;
-            }
+            hash.update(*old);
         }
+        hash.update(fresh);
+        let key = Zeroizing::new(<[u8; KEY_LEN]>::from(hash.finalize()));
         state.rng = Some(ChaCha20Rng::from_seed(*key));
         state.since_reseed = 0;
     });
