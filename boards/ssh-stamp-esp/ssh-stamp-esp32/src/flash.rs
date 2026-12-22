@@ -78,6 +78,21 @@ pub fn get_flash_n_buffer() -> Option<&'static SunsetMutex<FlashBuffer>> {
     CONFIG_STORE.get()
 }
 
+/// Runs `op` on the OTA partitions, holding the flash until it is done.
+async fn with_ota<T>(
+    op: impl FnOnce(&mut OtaUpdater<'_, 'static>) -> Result<T, HalError>,
+) -> Result<T, HalError> {
+    let Some(store) = CONFIG_STORE.get() else {
+        error!("Flash storage not initialized");
+        return Err(HalError::Flash(FlashError::InternalError));
+    };
+    let mut store = store.lock().await;
+    let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
+    let mut ota = OtaUpdater::new(&mut store.storage_mut().0, &mut table)
+        .map_err(|_| HalError::Flash(FlashError::InternalError))?;
+    op(&mut ota)
+}
+
 /// OTA writer for ESP32
 #[derive(Debug, Copy, Clone)]
 pub struct EspOtaWriter {}
@@ -89,80 +104,55 @@ impl EspOtaWriter {
     }
 
     async fn next_ota_size() -> Result<u32, HalError> {
-        let Some(fb) = get_flash_n_buffer() else {
-            error!("Flash storage not initialized");
-            return Err(HalError::Flash(FlashError::InternalError));
-        };
-        let mut fb = fb.lock().await;
+        with_ota(|ota| {
+            let (target_partition, _) = ota
+                .next_partition()
+                .map_err(|_| HalError::Flash(FlashError::InternalError))?;
 
-        let storage = &mut fb.storage_mut().0;
-        let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
-
-        let mut ota = OtaUpdater::new(storage, &mut buff_ota)
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-        let (target_partition, _) = ota
-            .next_partition()
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-
-        u32::try_from(target_partition.partition_size())
-            .map_err(|_| HalError::Flash(FlashError::InternalError))
+            u32::try_from(target_partition.partition_size())
+                .map_err(|_| HalError::Flash(FlashError::InternalError))
+        })
+        .await
     }
 
     async fn write_to_target(offset: u32, data: &[u8]) -> Result<(), HalError> {
-        let Some(fb) = get_flash_n_buffer() else {
-            error!("Flash storage not initialized");
-            return Err(HalError::Flash(FlashError::InternalError));
-        };
-        let mut fb = fb.lock().await;
+        with_ota(|ota| {
+            let (target_partition, part_type) = ota
+                .next_partition()
+                .map_err(|_| HalError::Flash(FlashError::InternalError))?;
 
-        let storage = &mut fb.storage_mut().0;
-        let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
+            debug!("Flashing image to {part_type:?}");
+            debug!(
+                "Writing data to target_partition at offset {}, with len {}",
+                offset,
+                data.len()
+            );
 
-        let mut ota = OtaUpdater::new(storage, &mut buff_ota)
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-        let (target_partition, part_type) = ota
-            .next_partition()
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-
-        debug!("Flashing image to {part_type:?}");
-        debug!(
-            "Writing data to target_partition at offset {}, with len {}",
-            offset,
-            data.len()
-        );
-
-        // Chunks arrive at arbitrary offsets and lengths, so `write_chunk`
-        // erases each sector as the image reaches it and pads partial words.
-        // An encrypted slot needs 16-byte blocks, which that cannot pad.
-        let AutoFlashRegion::Plain(mut target_partition) = target_partition else {
-            error!("OTA into an encrypted partition is not supported");
-            return Err(HalError::Flash(FlashError::Write));
-        };
-        write_chunk(&mut target_partition, offset, data).map_err(|e| {
-            error!("OTA write at offset {offset} failed: {e:?}");
-            HalError::Flash(FlashError::Write)
+            // Chunks arrive at arbitrary offsets and lengths, so `write_chunk`
+            // erases each sector as the image reaches it and pads partial words.
+            // An encrypted slot needs 16-byte blocks, which that cannot pad.
+            let AutoFlashRegion::Plain(mut target_partition) = target_partition else {
+                error!("OTA into an encrypted partition is not supported");
+                return Err(HalError::Flash(FlashError::Write));
+            };
+            write_chunk(&mut target_partition, offset, data).map_err(|e| {
+                error!("OTA write at offset {offset} failed: {e:?}");
+                HalError::Flash(FlashError::Write)
+            })
         })
+        .await
     }
 
     async fn activate_next_ota_slot() -> Result<(), HalError> {
-        let Some(fb) = get_flash_n_buffer() else {
-            error!("Flash storage not initialized");
-            return Err(HalError::Flash(FlashError::InternalError));
-        };
-        let mut fb = fb.lock().await;
+        with_ota(|ota| {
+            ota.activate_next_partition()
+                .map_err(|_| HalError::Flash(FlashError::Write))?;
+            ota.set_current_ota_state(OtaImageState::New)
+                .map_err(|_| HalError::Flash(FlashError::Write))?;
 
-        let storage = &mut fb.storage_mut().0;
-        let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
-
-        let mut ota = OtaUpdater::new(storage, &mut buff_ota)
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-
-        ota.activate_next_partition()
-            .map_err(|_| HalError::Flash(FlashError::Write))?;
-        ota.set_current_ota_state(OtaImageState::New)
-            .map_err(|_| HalError::Flash(FlashError::Write))?;
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -174,33 +164,25 @@ impl Default for EspOtaWriter {
 
 impl OtaActions for EspOtaWriter {
     async fn try_validating_current_ota_partition() -> Result<(), HalError> {
-        let Some(fb) = get_flash_n_buffer() else {
-            error!("Flash storage not initialized");
-            return Err(HalError::Flash(FlashError::InternalError));
-        };
-        let mut fb = fb.lock().await;
+        with_ota(|ota| {
+            ota.selected_partition()
+                .map_err(|_| HalError::Flash(FlashError::InternalError))?;
 
-        let storage = &mut fb.storage_mut().0;
-        let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
+            debug!("current image state {:?}", ota.current_ota_state());
 
-        let mut ota = OtaUpdater::new(storage, &mut buff_ota)
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-        ota.selected_partition()
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
+            let state_result = ota.current_ota_state();
+            if let Ok(state) = state_result
+                && (state == esp_bootloader_esp_idf::ota::OtaImageState::New
+                    || state == esp_bootloader_esp_idf::ota::OtaImageState::PendingVerify)
+            {
+                ota.set_current_ota_state(esp_bootloader_esp_idf::ota::OtaImageState::Valid)
+                    .map_err(|_| HalError::Flash(FlashError::Write))?;
+                debug!("Changed state to VALID");
+            }
 
-        debug!("current image state {:?}", ota.current_ota_state());
-
-        let state_result = ota.current_ota_state();
-        if let Ok(state) = state_result
-            && (state == esp_bootloader_esp_idf::ota::OtaImageState::New
-                || state == esp_bootloader_esp_idf::ota::OtaImageState::PendingVerify)
-        {
-            ota.set_current_ota_state(esp_bootloader_esp_idf::ota::OtaImageState::Valid)
-                .map_err(|_| HalError::Flash(FlashError::Write))?;
-            debug!("Changed state to VALID");
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     async fn get_ota_partition_size() -> Result<u32, HalError> {

@@ -126,13 +126,9 @@ pub fn fill_bytes(buf: &mut [u8]) -> Result<(), HalError> {
 /// The `getrandom` backend, used by sunset for keys and key exchanges.
 #[getrandom::implementation::fill_uninit]
 fn fill_uninit(dest: &mut [MaybeUninit<u8>]) -> Result<(), getrandom::Error> {
-    let mut block = Zeroizing::new([0u8; 64]);
-    for chunk in dest.chunks_mut(block.len()) {
-        let random = &mut block[..chunk.len()];
-        fill_bytes(random).map_err(|_| getrandom::Error::UNEXPECTED)?;
-        chunk.write_copy_of_slice(random);
-    }
-    Ok(())
+    ssh_stamp_hal::rng::fill_uninit(dest, |buf| {
+        fill_bytes(buf).map_err(|_| getrandom::Error::UNEXPECTED)
+    })
 }
 
 fn is_seeded() -> bool {

@@ -109,6 +109,22 @@ pub async fn prepare_ap_config<P: PlatformServices>(
     })
 }
 
+/// Forgets the stored station network and resets, for when it cannot be
+/// joined: the next boot comes up as an access point, so the device stays
+/// reachable.
+pub async fn fall_back_to_ap<P: PlatformServices>(
+    config: &SunsetMutex<SSHStampConfig>,
+    platform: &P,
+) -> ! {
+    let mut guard = config.lock().await;
+    guard.wifi_sta_ssid = String::new();
+    if platform.save_config(&guard).await.is_err() {
+        error!("Could not save the config, the next boot will try the same network");
+    }
+    warn!("Station Mode failed to connect. Rebooting into Access Point mode...");
+    platform.reset();
+}
+
 /// Logs the access point credentials.
 #[cfg(feature = "mem-probe")]
 fn log_ap_credentials(config: &SSHStampConfig) {

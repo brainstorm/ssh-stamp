@@ -212,7 +212,12 @@ impl SSHStampConfig {
     }
 }
 
-fn random_mac() -> Result<[u8; 6]> {
+/// A random unicast, locally administered MAC address.
+///
+/// # Errors
+///
+/// If the RNG fails.
+pub fn random_mac() -> Result<[u8; 6]> {
     let mut mac = [0u8; 6];
     getrandom::fill(&mut mac).map_err(|_| sunset::Error::msg("RNG failed"))?;
     // unicast, locally administered

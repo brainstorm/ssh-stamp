@@ -25,7 +25,7 @@ doctest = false
 bench = false
 
 [dependencies]
-ssh-stamp = { workspace = true }
+ssh-stamp = { workspace = true, features = ["dhcp-server", "heap"] }
 ssh-stamp-hal = { workspace = true }
 ssh-stamp-bl616-boards = { path = "../ssh-stamp-bl616-boards", optional = true }
 # The flash layout and update records the bootloader reads.
@@ -49,13 +49,9 @@ embassy-executor = { workspace = true, features = [
 embassy-net = { workspace = true }
 embassy-time = { workspace = true }
 embassy-sync = { workspace = true }
-embassy-futures = { workspace = true }
 embassy-usb = "0.6"
 embassy-usb-logger = "0.6"
 
-edge-dhcp = { workspace = true }
-edge-nal = { workspace = true }
-edge-nal-embassy = { workspace = true }
 
 critical-section = "1.2"
 embedded-io-async = { workspace = true }
@@ -66,11 +62,6 @@ static_cell = { workspace = true }
 sunset = { workspace = true }
 sunset-async = { workspace = true }
 getrandom = { version = "0.4" }
-# ssh-stamp pulls `extern crate alloc` (sunset, ed25519-dalek), so the final
-# binary provides a global allocator. linked_list_allocator because its
-# `init_from_slice` is safe and the workspace forbids `unsafe_code`.
-zeroize = { version = "1", default-features = false }
-linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
 
 [features]
 default = ["board-sipeed-m0s-dock"]

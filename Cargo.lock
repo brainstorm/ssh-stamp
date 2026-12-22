@@ -4280,6 +4280,9 @@ dependencies = [
  "critical-section",
  "digest 0.10.7",
  "ed25519-dalek",
+ "edge-dhcp",
+ "edge-nal",
+ "edge-nal-embassy",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",
@@ -4295,6 +4298,7 @@ dependencies = [
  "heapless 0.9.3",
  "hex",
  "hmac 0.12.1",
+ "linked_list_allocator",
  "log",
  "pastey",
  "portable-atomic",
@@ -4305,6 +4309,7 @@ dependencies = [
  "ssh-key",
  "ssh-stamp-hal",
  "ssh-stamp-ota",
+ "static_cell",
  "subtle",
  "sunset",
  "sunset-async",
@@ -4325,15 +4330,11 @@ name = "ssh-stamp-esp32"
 version = "1.0.4"
 dependencies = [
  "cfg-if",
- "edge-dhcp",
- "edge-nal",
- "edge-nal-embassy",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",
  "embassy-sync 0.8.0",
  "embassy-time",
- "embedded-storage",
  "embedded-storage-async",
  "esp-alloc",
  "esp-backtrace",
@@ -4371,7 +4372,7 @@ dependencies = [
  "esp-hal",
  "getrandom",
  "log",
- "zeroize",
+ "ssh-stamp-hal",
 ]
 
 [[package]]
@@ -4401,6 +4402,7 @@ dependencies = [
  "embassy-net",
  "embassy-sync 0.8.0",
  "heapless 0.9.3",
+ "zeroize",
 ]
 
 [[package]]
@@ -4434,11 +4436,8 @@ dependencies = [
  "embassy-usb-logger",
  "embedded-hal-async",
  "embedded-hal-bus",
- "embedded-storage",
  "fixed",
  "getrandom",
- "heapless 0.9.3",
- "linked_list_allocator",
  "log",
  "sha2 0.10.9",
  "ssh-stamp",

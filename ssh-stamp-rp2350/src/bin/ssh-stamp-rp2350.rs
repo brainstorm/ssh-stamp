@@ -14,8 +14,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
 use embassy_executor::Spawner;
 use embassy_rp::bind_interrupts;
 use embassy_rp::gpio::{Input, Level, Output, Pull};
@@ -29,30 +27,17 @@ use embassy_time::{Delay, Timer};
 use embassy_usb_logger::ReceiverHandler as _;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use log::{debug, error, info};
-use ssh_stamp::app;
-use ssh_stamp::config::{SSHStampConfig, UartPins};
+use ssh_stamp::config::{SSHStampConfig, UartPins, random_mac};
 use ssh_stamp::platform::PlatformServices;
+use ssh_stamp::{app, heap};
 use ssh_stamp_hal::NetworkProviderHal;
 use ssh_stamp_rp2350::{
     BufferedUart, Rp2350Platform, UART_BUF, W6300Ethernet, flash, rng, uart_config, uart_task,
 };
 use ssh_stamp_rp2350::{pio_spi::PioSpi, w6300};
 use ssh_stamp_rp2350_boards::Board;
-use static_cell::{ConstStaticCell, StaticCell};
+use static_cell::StaticCell;
 use sunset_async::SunsetMutex;
-
-/// The heap sunset and the executor allocate from.
-///
-/// `linked_list_allocator` because it takes its memory without `unsafe`
-/// ([`init_from_slice`](linked_list_allocator::Heap::init_from_slice)). Its
-/// spinlock is fine as long as no interrupt handler allocates, and none do.
-#[global_allocator]
-static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
-const HEAP_SIZE: usize = 64 * 1024;
-/// Handed to [`HEAP`] once at boot; `ConstStaticCell` so the 64 KiB never
-/// passes through the stack.
-static HEAP_MEM: ConstStaticCell<[core::mem::MaybeUninit<u8>; HEAP_SIZE]> =
-    ConstStaticCell::new([core::mem::MaybeUninit::uninit(); HEAP_SIZE]);
 
 bind_interrupts!(struct Irqs {
     PIO0_IRQ_0 => PioInterruptHandler<PIO0>;
@@ -109,7 +94,7 @@ async fn main(spawner: Spawner) -> ! {
     let p = embassy_rp::init(embassy_rp::config::Config::default());
 
     // Before any allocation.
-    HEAP.lock().init_from_slice(HEAP_MEM.take());
+    heap::init();
 
     spawner.spawn(logger_task(UsbDriver::new(p.USB, Irqs)).expect("logger task spawn failed"));
     // Let the host enumerate the CDC port before the first log line.
@@ -135,7 +120,10 @@ async fn main(spawner: Spawner) -> ! {
     }
     let seed = u64::from_le_bytes(seed_bytes);
 
-    let mac = mac_address();
+    // The W6300 has no MAC of its own, so the first boot draws one, which the
+    // store persists. Without randomness there is no first boot: minting the
+    // host key fails too.
+    let mac = random_mac().unwrap_or([0x02, 0, 0, 0, 0, 0]);
 
     // Board selection — the generated select_board! macro expands to the
     // active board's struct as B. Pin numbers come from boards/*.toml via
@@ -232,21 +220,6 @@ async fn main(spawner: Spawner) -> ! {
 
     error!("End of main, resetting");
     platform.reset();
-}
-
-/// Mint a locally-administered MAC.
-///
-/// The W6300 has no MAC of its own, so the first boot draws a random one,
-/// which `store` persists. Without a seeded RNG it falls back to zeros, still
-/// a valid locally administered address.
-fn mac_address() -> [u8; 6] {
-    let mut mac = [0u8; 6];
-    if rng::fill_bytes(&mut mac).is_err() {
-        error!("no entropy for a MAC address");
-    }
-    // Locally administered, unicast.
-    mac[0] = (mac[0] | 0b0000_0010) & 0b1111_1110;
-    mac
 }
 
 /// Reset on panic. No logging: the panic may have happened inside the

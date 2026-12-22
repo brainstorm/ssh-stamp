@@ -62,7 +62,6 @@ use core::mem::MaybeUninit;
 #[cfg(feature = "esp32")]
 use esp_hal::peripherals::I2S0;
 use esp_hal::peripherals::{ADC1, RNG};
-use zeroize::Zeroizing;
 
 /// The error [`fill`] returns when no entropy source is active.
 pub const NO_ENTROPY_SOURCE: getrandom::Error = getrandom::Error::new_custom(0);
@@ -145,13 +144,7 @@ pub fn fill(buf: &mut [u8]) -> Result<(), getrandom::Error> {
 /// The `getrandom` backend.
 #[getrandom::implementation::fill_uninit]
 fn fill_uninit(dest: &mut [MaybeUninit<u8>]) -> Result<(), getrandom::Error> {
-    let mut block = Zeroizing::new([0u8; 64]);
-    for chunk in dest.chunks_mut(block.len()) {
-        let random = &mut block[..chunk.len()];
-        fill(random)?;
-        chunk.write_copy_of_slice(random);
-    }
-    Ok(())
+    ssh_stamp_hal::rng::fill_uninit(dest, fill)
 }
 
 /// Chips with a TRNG driver in esp-hal.

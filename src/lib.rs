@@ -141,11 +141,16 @@ pub mod app;
 pub mod can;
 pub mod config;
 pub mod config_window;
+#[cfg(feature = "dhcp-server")]
+pub mod dhcp;
 pub mod errors;
 pub mod handle;
+#[cfg(feature = "heap")]
+pub mod heap;
 pub mod ipv4;
 pub mod json;
 pub mod mem_probe;
+pub mod net;
 pub mod platform;
 pub mod serial;
 pub mod serve;

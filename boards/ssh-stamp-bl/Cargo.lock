@@ -1915,6 +1915,9 @@ dependencies = [
  "cfg-if",
  "digest 0.10.7",
  "ed25519-dalek",
+ "edge-dhcp",
+ "edge-nal",
+ "edge-nal-embassy",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",
@@ -1928,6 +1931,7 @@ dependencies = [
  "heapless 0.9.4",
  "hex",
  "hmac 0.12.1",
+ "linked_list_allocator",
  "log",
  "pastey 0.1.1",
  "portable-atomic",
@@ -1938,6 +1942,7 @@ dependencies = [
  "ssh-key",
  "ssh-stamp-hal",
  "ssh-stamp-ota",
+ "static_cell",
  "subtle",
  "sunset",
  "sunset-async",
@@ -1951,11 +1956,7 @@ version = "1.0.4"
 dependencies = [
  "bl-hal",
  "critical-section",
- "edge-dhcp",
- "edge-nal",
- "edge-nal-embassy",
  "embassy-executor",
- "embassy-futures",
  "embassy-net",
  "embassy-sync 0.8.0",
  "embassy-time",
@@ -1965,7 +1966,6 @@ dependencies = [
  "embedded-storage",
  "getrandom",
  "heapless 0.9.4",
- "linked_list_allocator",
  "log",
  "riscv-rt",
  "ssh-stamp",
@@ -1975,7 +1975,6 @@ dependencies = [
  "static_cell",
  "sunset",
  "sunset-async",
- "zeroize",
 ]
 
 [[package]]
@@ -2011,6 +2010,7 @@ dependencies = [
  "embassy-net",
  "embassy-sync 0.8.0",
  "heapless 0.9.4",
+ "zeroize",
 ]
 
 [[package]]

@@ -30,7 +30,7 @@ bench = false
 esp-hal = { workspace = true }
 getrandom = { version = "0.4" }
 log = { workspace = true }
-zeroize = { version = "1", default-features = false }
+ssh-stamp-hal = { workspace = true }
 
 [features]
 default = ["esp32c6"]

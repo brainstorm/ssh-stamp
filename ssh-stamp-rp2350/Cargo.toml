@@ -24,7 +24,7 @@ path = "src/bin/ssh-stamp-rp2350.rs"
 required-features = ["w6300"]
 
 [dependencies]
-ssh-stamp = { workspace = true }
+ssh-stamp = { workspace = true, features = ["heap"] }
 ssh-stamp-hal = { workspace = true }
 ssh-stamp-rp2350-boards = { path = "../ssh-stamp-rp2350-boards", optional = true }
 
@@ -56,9 +56,7 @@ embedded-hal-async = "1"
 # PIO clock divider type, as embassy-rp names it.
 fixed = "1"
 embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
-embedded-storage = { workspace = true }
 
-heapless = { workspace = true }
 static_cell = { workspace = true }
 log = { workspace = true }
 sunset-async = { workspace = true }
@@ -66,15 +64,10 @@ getrandom = { version = "0.4" }
 
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
-# ssh-stamp pulls `extern crate alloc` (sunset, ed25519-dalek), so the
-# final binary has to provide a global allocator. linked_list_allocator
-# rather than embedded-alloc: its `init_from_slice` is safe, and the
-# workspace forbids `unsafe_code`.
-linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
 # The DRBG behind getrandom, seeded from the TRNG (see src/rng.rs).
 chacha20 = { version = "0.10", default-features = false, features = ["rng", "zeroize"] }
-# Wipes seed material and the getrandom backend's staging block.
 sha2 = { workspace = true }
+# Wipes seed material.
 zeroize = { version = "1", default-features = false }
 
 # Logging over the Pico 2's built-in USB: no debug probe or TTL adapter

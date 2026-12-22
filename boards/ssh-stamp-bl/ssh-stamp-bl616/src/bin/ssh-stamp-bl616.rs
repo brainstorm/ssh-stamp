@@ -21,8 +21,6 @@
 #![no_std]
 #![no_main]
 
-extern crate alloc;
-
 use bl_hal::efuse::Efuse;
 use bl_hal::uart::Uart;
 use bl_hal::usb::{self, Driver as UsbDriver};
@@ -30,9 +28,8 @@ use bl_hal::wb::Wb;
 use embassy_executor::Spawner;
 use embassy_time::Timer;
 use log::{debug, error, info, warn};
-use ssh_stamp::app;
-use ssh_stamp::config::{SSHStampConfig, UartPins};
-use ssh_stamp::platform::PlatformServices;
+use ssh_stamp::config::{SSHStampConfig, UartPins, random_mac};
+use ssh_stamp::{app, heap};
 use ssh_stamp_bl616::uart::uart_config;
 use ssh_stamp_bl616::{
     Bl616OtaWriter, Bl616Platform, Bl616Serial, Bl616Wifi, Irqs, UART_BUF, flash, platform, rng,
@@ -40,19 +37,8 @@ use ssh_stamp_bl616::{
 };
 use ssh_stamp_bl616_boards::Board;
 use ssh_stamp_hal::{HalError, NetworkProviderHal, OtaActions, WifiError, WifiHal};
-use static_cell::{ConstStaticCell, StaticCell};
+use static_cell::StaticCell;
 use sunset_async::SunsetMutex;
-
-/// The heap sunset and the executor allocate from.
-///
-/// `linked_list_allocator` because it takes its memory without `unsafe`
-/// ([`init_from_slice`](linked_list_allocator::Heap::init_from_slice)). Its
-/// spinlock is fine as long as no interrupt handler allocates, and none do.
-#[global_allocator]
-static HEAP: linked_list_allocator::LockedHeap = linked_list_allocator::LockedHeap::empty();
-const HEAP_SIZE: usize = 64 * 1024;
-static HEAP_MEM: ConstStaticCell<[core::mem::MaybeUninit<u8>; HEAP_SIZE]> =
-    ConstStaticCell::new([core::mem::MaybeUninit::uninit(); HEAP_SIZE]);
 
 /// USB CDC logger: `log::*` shows up on /dev/ttyACM0.
 #[embassy_executor::task]
@@ -68,7 +54,7 @@ async fn main(spawner: Spawner) -> ! {
     let p = bl_hal::init(bl_hal::Config::default());
 
     // Before any allocation.
-    HEAP.lock().init_from_slice(HEAP_MEM.take());
+    heap::init();
 
     let usb = UsbDriver::new(p.USB, Irqs, usb::Config { high_speed: false });
     spawner.spawn(logger_task(usb).expect("logger task spawn failed"));
@@ -82,7 +68,12 @@ async fn main(spawner: Spawner) -> ! {
     rng::init(crypto.trng);
 
     let efuse = Efuse::new(p.EFUSE);
-    let mac = efuse.mac_address().unwrap_or_else(random_mac);
+    // Only the first boot's default. Without randomness there is no first
+    // boot: minting the host key fails too.
+    let mac = efuse
+        .mac_address()
+        .or_else(|| random_mac().ok())
+        .unwrap_or([0x02, 0xB6, 0x16, 0, 0, 1]);
 
     // Board selection — the generated select_board! macro expands to the
     // active board's struct as B. Pin numbers come from boards/*.toml.
@@ -166,11 +157,7 @@ async fn main(spawner: Spawner) -> ! {
     let stack = match net.bring_up().await {
         Ok(stack) => stack,
         Err(HalError::Wifi(WifiError::StationMode)) => {
-            let mut config_guard = config.lock().await;
-            config_guard.wifi_sta_ssid = heapless::String::<32>::new();
-            let _ = platform.save_config(&config_guard).await;
-            warn!("Station Mode failed to connect. Rebooting into Access Point mode...");
-            platform::reset();
+            app::fall_back_to_ap(config, &platform).await
         }
         Err(e) => {
             error!("Wi-Fi bring-up failed: {e:?}");
@@ -199,13 +186,6 @@ async fn halt(reason: &str) -> ! {
     loop {
         Timer::after_secs(3600).await;
     }
-}
-
-/// A locally administered MAC from the TRNG, for chips with none in efuse.
-fn random_mac() -> [u8; 6] {
-    let mut mac = rng::array().unwrap_or([0x02, 0xB6, 0x16, 0, 0, 1]);
-    mac[0] = (mac[0] | 0b0000_0010) & 0b1111_1110;
-    mac
 }
 
 /// Reset on panic. No logging: the panic may have happened inside the

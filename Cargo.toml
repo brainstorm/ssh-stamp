@@ -171,12 +171,18 @@ cfg-if = "1"
 esp-config = { workspace = true }
 ed25519-dalek = { version = "3", default-features = false }
 embassy-executor = { workspace = true }
+edge-dhcp = { workspace = true, optional = true }
+edge-nal = { workspace = true, optional = true }
+edge-nal-embassy = { workspace = true, optional = true }
 embassy-net = { workspace = true }
 smoltcp = { workspace = true }
 embassy-time = { workspace = true }
 embedded-io-async = { workspace = true }
 embedded-can = { workspace = true, optional = true }
 hex = { version = "0.4", default-features = false }
+linked_list_allocator = { version = "0.10", default-features = false, features = [
+    "use_spin",
+], optional = true }
 log = { workspace = true }
 ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["ed25519"] }
 sunset = { workspace = true }
@@ -196,6 +202,7 @@ embedded-storage-async = { workspace = true }
 portable-atomic = { workspace = true }
 snafu = { workspace = true }
 pastey = { workspace = true }
+static_cell = { workspace = true, optional = true }
 
 [dev-dependencies]
 embedded-storage-inmemory = "0.1"
@@ -234,6 +241,13 @@ sftp-ota = ["ssh-stamp-ota/sftp"]
 
 # Enables CAN bus tunnelling over SSH via the "can" subsystem
 can = ["dep:embedded-can"]
+
+# The DHCP server for ports with a WiFi access point.
+dhcp-server = ["dep:edge-dhcp", "dep:edge-nal", "dep:edge-nal-embassy"]
+
+# A global allocator, for ports whose HAL does not bring one.
+heap = ["dep:linked_list_allocator", "dep:static_cell"]
+
 mem-probe = []
 
 # embassy-net-wiznet 0.3.0 with embassy main's driver fixes backported,

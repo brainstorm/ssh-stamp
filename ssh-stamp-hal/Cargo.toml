@@ -23,6 +23,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 embassy-sync = { workspace = true }
 embassy-net = { workspace = true }
 heapless = { workspace = true }
+zeroize = { version = "1", default-features = false }
 
 [features]
 default = []

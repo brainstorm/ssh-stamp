@@ -38,6 +38,7 @@ jobs:
             { name: "esp32-s2-saola", xtensa: true },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true },
             { name: "w6300-evb-pico2", xtensa: false },
+            { name: "sipeed-m0s-dock", xtensa: false },
         ]
     steps:
       - name: Cache

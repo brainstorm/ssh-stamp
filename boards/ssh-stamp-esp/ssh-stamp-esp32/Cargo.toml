@@ -41,7 +41,7 @@ test = false
 bench = false
 
 [dependencies]
-ssh-stamp = { workspace = true }
+ssh-stamp = { workspace = true, features = ["dhcp-server"] }
 ssh-stamp-hal = { workspace = true }
 ssh-stamp-ota = { workspace = true }
 
@@ -51,9 +51,6 @@ embassy-time = { workspace = true }
 embassy-futures = { workspace = true }
 embassy-net = { workspace = true }
 
-edge-dhcp = { workspace = true }
-edge-nal = { workspace = true }
-edge-nal-embassy = { workspace = true }
 
 heapless = { workspace = true }
 
@@ -65,7 +62,6 @@ esp-backtrace = { version = "0.21", features = ["panic-handler", "println"] }
 esp-rtos = { version = "0.5", features = ["embassy", "log-04", "esp-radio"] }
 esp-println = { version = "0.19", features = ["log-04"] }
 
-embedded-storage = { workspace = true }
 embedded-storage-async = { workspace = true }
 
 ssh-stamp-esp32-boards = { workspace = true, optional = true }

@@ -94,7 +94,7 @@ jobs:
       # lints every host crate instead, the default set already includes
       # xtask and ssh-stamp-ota.
       - name: Clippy host crates
-        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,ipv6,mem-probe -- -D warnings
+        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,dhcp-server,heap,ipv6,mem-probe -- -D warnings
       - name: Format
         run: cargo fmt --all -- --check
       # Fails if a vendored crate drifts from its upstream release beyond the

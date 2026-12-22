@@ -14,20 +14,10 @@
 //! Wraps `esp-radio` AP-mode `WiFi` behind the generic [`NetworkProviderHal`]
 //! and [`WifiHal`] traits so the app layer never names ESP-specific types.
 
-use core::net::Ipv4Addr;
-use core::net::SocketAddrV4;
-use ssh_stamp::{ipv4, json};
+use ssh_stamp::{dhcp, ipv4, json, net};
 
-use edge_dhcp::io::{self, DEFAULT_SERVER_PORT};
-use edge_dhcp::server::{Server, ServerOptions};
-use edge_nal::UdpBind;
-use edge_nal_embassy::{Udp, UdpBuffers};
 use embassy_executor::Spawner;
-use embassy_net::DhcpConfig;
-use embassy_net::tcp::TcpSocket;
-use embassy_net::{
-    ConfigV4, IpListenEndpoint, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4,
-};
+use embassy_net::{Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
 use embassy_time::{Duration, Timer};
 use esp_hal::peripherals::WIFI;
 use esp_radio::wifi::{
@@ -36,7 +26,7 @@ use esp_radio::wifi::{
     sta::StationConfig,
 };
 use log::info;
-use log::{debug, error, warn};
+use log::{debug, warn};
 use ssh_stamp::settings::STATION_MODE_MAX_RETRY_SECONDS;
 use ssh_stamp_esp32_entropy::{self as entropy, BootEntropy};
 use ssh_stamp_hal::{
@@ -171,7 +161,7 @@ impl NetworkProviderHal for EspWifi {
             );
             wait_for_ap(ap_stack, ap_config.ap_ssid.as_str()).await;
         } else {
-            wait_for_station(ap_stack, sta_ssid_static, self.ipv4_static.is_some()).await?;
+            wait_for_station(ap_stack, sta_ssid_static).await?;
         }
 
         Ok(ap_stack)
@@ -201,52 +191,24 @@ async fn wait_for_ap(stack: Stack<'static>, ssid: &str) {
 
 /// Waits for the station to get an address and announces it.
 ///
-/// Associated but without a DHCP lease, it falls back to
-/// [`ipv4::DEFAULT_ADDRESS`] so the board stays reachable on that network.
-///
 /// # Errors
 ///
 /// [`WifiError::StationMode`] if the station never associates (wrong
-/// credentials or no such AP), or never gets an address despite a stored
-/// static one; the caller answers by falling back to AP mode.
-async fn wait_for_station(
-    stack: Stack<'static>,
-    ssid: &str,
-    has_static: bool,
-) -> Result<(), HalError> {
-    let mut retry_count = 0;
-    let mut fell_back = false;
-    loop {
-        debug!("Checking if station has received IP address");
-        if stack.is_config_up() {
-            if let Some(config) = stack.config_v4() {
-                esp_println::println!(
-                    "{}",
-                    json::Pretty::new(json::NetUp {
-                        ssid,
-                        role: "station",
-                        ip: config.address.address(),
-                    })
-                );
-            }
-            return Ok(());
-        }
-        retry_count += 1;
-        if retry_count > STATION_MODE_MAX_RETRY_SECONDS {
-            if fell_back || has_static || !stack.is_link_up() {
-                return Err(HalError::Wifi(WifiError::StationMode));
-            }
-            warn!(
-                "Wifi station: no DHCP lease after {STATION_MODE_MAX_RETRY_SECONDS}s, \
-                 falling back to {} (set SSH_STAMP_IPV4 to choose another)",
-                ipv4::DEFAULT_ADDRESS
-            );
-            stack.set_config_v4(ConfigV4::Static(ipv4::fallback_config()));
-            fell_back = true;
-            continue;
-        }
-        Timer::after(Duration::from_millis(1000)).await;
-    }
+/// credentials or no such AP); the caller answers by falling back to AP mode.
+async fn wait_for_station(stack: Stack<'static>, ssid: &str) -> Result<(), HalError> {
+    let timeout = Duration::from_secs(STATION_MODE_MAX_RETRY_SECONDS.into());
+    let address = net::wait_for_address(stack, timeout, timeout)
+        .await
+        .map_err(|_| HalError::Wifi(WifiError::StationMode))?;
+    esp_println::println!(
+        "{}",
+        json::Pretty::new(json::NetUp {
+            ssid,
+            role: "station",
+            ip: address.address(),
+        })
+    );
+    Ok(())
 }
 
 /// Convert a stored SSID into esp-radio's [`Ssid`].
@@ -283,12 +245,7 @@ fn build_radio_config(
                 )))
                 .with_channel(ap_config.channel),
         );
-        let address = ipv4::address_or_default(ipv4_static);
-        let net = embassy_net::Config::ipv4_static(StaticConfigV4 {
-            address,
-            gateway: Some(address.address()),
-            dns_servers: Default::default(),
-        });
+        let net = net::access_point_config(ipv4::address_or_default(ipv4_static));
         (radio, net, Interface::access_point())
     } else {
         info!("Wifi configuring Station Mode");
@@ -299,13 +256,7 @@ fn build_radio_config(
                     &ap_config.sta_password,
                 ))),
         );
-        let net = match ipv4_static {
-            Some(s) => {
-                info!("Wifi station using static IPv4 {}", s.address);
-                embassy_net::Config::ipv4_static(s.clone())
-            }
-            None => embassy_net::Config::dhcpv4(DhcpConfig::default()),
-        };
+        let net = net::client_config(ipv4_static);
         (radio, net, Interface::station())
     }
 }
@@ -328,36 +279,6 @@ fn set_band_mode(wifi_controller: &mut WifiController<'static>, band: BandMode) 
         Ok(()) => debug!("Set WiFi band mode: {radio_band:?}"),
         Err(e) => warn!("Failed to set band mode {radio_band:?}: {e:?} (non-5G chip?)"),
     }
-}
-
-/// Accept an incoming TCP connection on port 22.
-/// Returns a connected `TcpSocket` ready for SSH processing.
-///
-/// # Errors
-/// Returns an error if the socket cannot be accepted.
-/// Note that this function will block until a connection is accepted, and will
-/// only return an error if there is a failure in the underlying socket operations.
-pub async fn accept_requests<'a>(
-    tcp_stack: Stack<'a>,
-    rx_buffer: &'a mut [u8],
-    tx_buffer: &'a mut [u8],
-) -> Result<TcpSocket<'a>, HalError> {
-    let mut tcp_socket = TcpSocket::new(tcp_stack, rx_buffer, tx_buffer);
-
-    debug!("Waiting for SSH client...");
-    if let Err(_e) = tcp_socket
-        .accept(IpListenEndpoint {
-            addr: None,
-            port: 22,
-        })
-        .await
-    {
-        error!("Failed to accept incoming TCP connection");
-        return Err(HalError::Wifi(WifiError::SocketAccept));
-    }
-    debug!("Connected, port 22");
-
-    Ok(tcp_socket)
 }
 
 /// Manages the `WiFi` access point lifecycle.
@@ -454,39 +375,5 @@ pub async fn net_up(mut runner: Runner<'static, Interface>) {
 /// DHCP server task for Embassy executor.
 #[embassy_executor::task]
 pub async fn dhcp_server(stack: Stack<'static>, cidr: Ipv4Cidr) {
-    let ip = cidr.address();
-    let mut buf = [0u8; 1500];
-    let mut gw_buf = [Ipv4Addr::UNSPECIFIED];
-
-    let buffers = UdpBuffers::<3, 1024, 1024, 10>::new();
-    let unbound_socket = Udp::new(stack, &buffers);
-    let mut bound_socket = match unbound_socket
-        .bind(core::net::SocketAddr::V4(SocketAddrV4::new(
-            Ipv4Addr::UNSPECIFIED,
-            DEFAULT_SERVER_PORT,
-        )))
-        .await
-    {
-        Ok(socket) => socket,
-        Err(e) => {
-            warn!("Failed to bind DHCP server socket: {e:?}");
-            return;
-        }
-    };
-
-    let mut options = ServerOptions::new(ip, Some(&mut gw_buf));
-    options.subnet = Some(ipv4::netmask(cidr));
-
-    let (range_start, range_end) = ipv4::lease_range(ip);
-
-    loop {
-        let mut server = Server::<_, 64>::new_with_et(ip);
-        server.range_start = range_start;
-        server.range_end = range_end;
-
-        if let Err(e) = io::server::run(&mut server, &options, &mut bound_socket, &mut buf).await {
-            error!("DHCP server error: {e:?}");
-        }
-        Timer::after(Duration::from_millis(500)).await;
-    }
+    dhcp::serve(stack, cidr).await;
 }

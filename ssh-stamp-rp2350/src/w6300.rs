@@ -222,7 +222,7 @@ impl NetworkProviderHal for W6300Ethernet {
         self.spawner
             .spawn(net_task(net_runner).map_err(|_| init_failed())?);
 
-        net::wait_for_address(stack, self.ipv4_static.is_some()).await?;
+        net::wait_for_address(stack).await?;
         Ok(stack)
     }
 }

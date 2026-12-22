@@ -18,26 +18,17 @@
 //! warning, as on the 2.4 GHz-only ESP32s: refusing it would leave a board
 //! that was provisioned with one unable to boot.
 
-use core::net::{Ipv4Addr, SocketAddrV4};
-
 use bl_hal::wifi::{
     ApInfo, Error as RadioError, RATE_54M_OFDM, Reassociate, SoftAp, SoftApConfig, SoftApEntropy,
     SoftApNetDriver, SoftApSecurity, Wifi, WifiNetDriver,
 };
-use edge_dhcp::io::{self, DEFAULT_SERVER_PORT};
-use edge_dhcp::server::{Server, ServerOptions};
-use edge_nal::UdpBind;
-use edge_nal_embassy::{Udp, UdpBuffers};
 use embassy_executor::Spawner;
-use embassy_net::{
-    Config, ConfigV4, DhcpConfig, Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4,
-};
-use embassy_time::{Duration, Timer, with_timeout};
+use embassy_net::{Ipv4Cidr, Runner, Stack, StackResources, StaticConfigV4};
+use embassy_time::Duration;
 use heapless::String;
 use log::{error, info, warn};
-use ssh_stamp::ipv4;
-use ssh_stamp::json;
 use ssh_stamp::settings::STATION_MODE_MAX_RETRY_SECONDS;
+use ssh_stamp::{dhcp, ipv4, json, net};
 use ssh_stamp_hal::{
     BandMode, HalError, NetworkProviderHal, WifiApConfigStatic, WifiError, WifiHal,
 };
@@ -116,11 +107,7 @@ impl Bl616Wifi {
         let driver = SoftApNetDriver::new(wifi, ap, Irqs).map_err(init_failed("AP mode"))?;
 
         let address = ipv4::address_or_default(self.ipv4_static.as_ref());
-        let net = Config::ipv4_static(StaticConfigV4 {
-            address,
-            gateway: Some(address.address()),
-            dns_servers: Default::default(),
-        });
+        let net = net::access_point_config(address);
         let (stack, runner) =
             embassy_net::new(driver, net, RESOURCES.init(StackResources::new()), seed);
         self.spawner
@@ -169,43 +156,24 @@ impl Bl616Wifi {
             .map_err(|_| station_failed("join failed"))?;
 
         let driver = WifiNetDriver::new(wifi, Irqs).with_recovery(STATION.init(station));
-        let net = match &self.ipv4_static {
-            Some(config) => {
-                info!("wifi: station using static IPv4 {}", config.address);
-                Config::ipv4_static(config.clone())
-            }
-            None => Config::dhcpv4(DhcpConfig::default()),
-        };
+        let net = net::client_config(self.ipv4_static.as_ref());
         let (stack, runner) =
             embassy_net::new(driver, net, RESOURCES.init(StackResources::new()), seed);
         self.spawner
             .spawn(sta_runner(runner).map_err(init_failed("sta_runner"))?);
 
-        let budget = Duration::from_secs(u64::from(STATION_MODE_MAX_RETRY_SECONDS));
-        if with_timeout(budget, stack.wait_config_up()).await.is_err() {
-            if self.ipv4_static.is_some() || !stack.is_link_up() {
-                return Err(station_failed("no connection"));
-            }
-            warn!(
-                "wifi: station: no DHCP lease after {STATION_MODE_MAX_RETRY_SECONDS}s, \
-                 falling back to {} (set SSH_STAMP_IPV4 to choose another)",
-                ipv4::DEFAULT_ADDRESS
-            );
-            stack.set_config_v4(ConfigV4::Static(ipv4::fallback_config()));
-            with_timeout(budget, stack.wait_config_up())
-                .await
-                .map_err(|_| station_failed("no address"))?;
-        }
-        if let Some(config) = stack.config_v4() {
-            info!(
-                "{}",
-                json::Pretty::new(json::NetUp {
-                    ssid: cfg.sta_ssid.as_str(),
-                    role: "station",
-                    ip: config.address.address(),
-                })
-            );
-        }
+        let timeout = Duration::from_secs(STATION_MODE_MAX_RETRY_SECONDS.into());
+        let address = net::wait_for_address(stack, timeout, timeout)
+            .await
+            .map_err(|_| station_failed("no connection"))?;
+        info!(
+            "{}",
+            json::Pretty::new(json::NetUp {
+                ssid: cfg.sta_ssid.as_str(),
+                role: "station",
+                ip: address.address(),
+            })
+        );
         Ok(stack)
     }
 }
@@ -332,39 +300,5 @@ async fn sta_runner(mut runner: Runner<'static, WifiNetDriver<'static>>) {
 /// DHCP server for the access point's clients.
 #[embassy_executor::task]
 async fn dhcp_server(stack: Stack<'static>, cidr: Ipv4Cidr) {
-    let ip = cidr.address();
-    let mut buf = [0u8; 1500];
-    let mut gw_buf = [Ipv4Addr::UNSPECIFIED];
-
-    let buffers = UdpBuffers::<3, 1024, 1024, 10>::new();
-    let unbound_socket = Udp::new(stack, &buffers);
-    let mut bound_socket = match unbound_socket
-        .bind(core::net::SocketAddr::V4(SocketAddrV4::new(
-            Ipv4Addr::UNSPECIFIED,
-            DEFAULT_SERVER_PORT,
-        )))
-        .await
-    {
-        Ok(socket) => socket,
-        Err(e) => {
-            warn!("Failed to bind DHCP server socket: {e:?}");
-            return;
-        }
-    };
-
-    let mut options = ServerOptions::new(ip, Some(&mut gw_buf));
-    options.subnet = Some(ipv4::netmask(cidr));
-
-    let (range_start, range_end) = ipv4::lease_range(ip);
-
-    loop {
-        let mut server = Server::<_, 64>::new_with_et(ip);
-        server.range_start = range_start;
-        server.range_end = range_end;
-
-        if let Err(e) = io::server::run(&mut server, &options, &mut bound_socket, &mut buf).await {
-            error!("DHCP server error: {e:?}");
-        }
-        Timer::after(Duration::from_millis(500)).await;
-    }
+    dhcp::serve(stack, cidr).await;
 }

@@ -34,7 +34,7 @@ pub use boot::start_interrupt_executor;
 pub use can::{BufferedCan, CAN_BUF, EspCanPins, can_task};
 pub use flash::{EspOtaWriter, FlashBuffer, get_flash_n_buffer, init as flash_init};
 pub use hash::EspHmac;
-pub use network::{EspWifi, accept_requests, dhcp_server, net_up, wifi_up};
+pub use network::{EspWifi, dhcp_server, net_up, wifi_up};
 pub use platform::EspPlatform;
 pub use timer::EspTimer;
 pub use uart::{BufferedUart, EspUartPins, UART_BUF, UART_SIGNAL, spawn_uart, uart_task};
