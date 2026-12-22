@@ -10,6 +10,7 @@ use crate::util::workspace_root;
 use anyhow::{Context, Result};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use ssh_stamp::config::UartPins;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -269,6 +270,34 @@ impl Bloat {
     }
 }
 
+/// The parts of `cargo metadata` that name the workspace members.
+#[derive(serde::Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(serde::Deserialize)]
+struct Package {
+    name: String,
+}
+
+/// The workspace members in `cargo metadata --no-deps` output that also appear
+/// in `cargo tree --prefix none` output, whose lines start with a crate name.
+fn linked_members(metadata: &str, tree: &str) -> Result<Vec<String>> {
+    let metadata: Metadata = serde_json::from_str(metadata).context("cargo metadata JSON")?;
+    let linked: HashSet<_> = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+
+    Ok(metadata
+        .packages
+        .into_iter()
+        .map(|package| package.name)
+        .filter(|name| linked.contains(name.as_str()))
+        .collect())
+}
+
 /// Looks up a board by name.
 pub fn find(name: &str) -> Option<&'static Board> {
     BOARDS.iter().find(|b| b.name == name)
@@ -334,11 +363,18 @@ impl Target {
             arguments.push("--lib".into());
         }
 
-        arguments.extend([
+        arguments.extend(self.feature_args());
+        arguments
+    }
+
+    /// The cargo arguments that select the base feature, plus `build-std`
+    /// where the target needs it.
+    fn feature_args(&self) -> Vec<String> {
+        let mut arguments = vec![
             "--no-default-features".into(),
             "--features".into(),
             self.feature().into(),
-        ]);
+        ];
 
         if self.build_std() {
             arguments.push("-Z".into());
@@ -346,6 +382,41 @@ impl Target {
         }
 
         arguments
+    }
+
+    /// The cargo arguments that document the firmware and every workspace
+    /// crate linked into it.
+    ///
+    /// The crates come from the dependency graph, so host tools and the
+    /// crates of other platforms are left out without having to be listed.
+    pub fn doc_selection_args(&self, sh: &Shell) -> Result<Vec<String>> {
+        let toolchain = self.toolchain().cargo_arg();
+        let triple = self.triple();
+        let features = self.feature_args();
+        let format = "{p}";
+
+        let metadata = cmd!(
+            sh,
+            "cargo {toolchain...} metadata --no-deps --format-version 1"
+        )
+        .quiet()
+        .read()
+        .context("cargo metadata failed")?;
+        let tree = cmd!(
+            sh,
+            "cargo {toolchain...} tree --target {triple} -p ssh-stamp-esp32 {features...} -e normal --prefix none --format {format}"
+        )
+        .quiet()
+        .read()
+        .context("cargo tree failed")?;
+
+        let mut arguments = vec!["--target".into(), triple.into(), "--lib".into()];
+        for package in linked_members(&metadata, &tree)? {
+            arguments.push("-p".into());
+            arguments.push(package);
+        }
+        arguments.extend(self.feature_args());
+        Ok(arguments)
     }
 
     /// The rust target triple.
@@ -690,6 +761,23 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--lib"));
         assert!(args.ends_with(&["-Z".into(), "build-std=core,alloc".into()]));
         assert_eq!(Target::find("esp32c3"), Some(Target::Chip(&CHIPS[2])));
+    }
+
+    #[test]
+    fn linked_members_skip_unlinked_and_external_crates() {
+        let metadata = serde_json::json!({
+            "packages": [
+                { "name": "xtask" },
+                { "name": "ssh-stamp" },
+                { "name": "ssh-stamp-hal" },
+            ],
+        });
+        let tree = "ssh-stamp v1.0.4 (/src)\nheapless v0.9.1\n\
+                    ssh-stamp-hal v1.0.4 (/src/hal)\nssh-stamp-hal v1.0.4 (/src/hal) (*)";
+        assert_eq!(
+            linked_members(&metadata.to_string(), tree).unwrap(),
+            ["ssh-stamp", "ssh-stamp-hal"]
+        );
     }
 
     #[test]

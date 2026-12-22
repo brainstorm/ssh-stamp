@@ -9,6 +9,8 @@
 //!
 //! `test` has a specific behaviour, it selects the `ssh-stamp-esp32-hil` crate
 //! and runs the embedded tests on hardware using probe-rs.
+//!
+//! `doc` documents every workspace crate linked into the target's firmware.
 
 use crate::board::Target;
 use crate::util::shell;
@@ -35,6 +37,8 @@ pub fn run(argv: &[String]) -> Result<()> {
     let hil = action == "test";
     let selection = if hil {
         target.hil_selection_args()
+    } else if action == "doc" {
+        target.doc_selection_args(&sh)?
     } else {
         target.selection_args()
     };

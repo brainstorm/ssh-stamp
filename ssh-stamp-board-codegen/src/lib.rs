@@ -53,7 +53,10 @@
 //! ```
 //!
 //! This is a host-side crate: build scripts always compile for the host, so
-//! unlike the rest of the workspace it is a normal `std` crate.
+//! unlike the firmware crates it uses `std`. Built for bare metal it is empty.
+
+#![cfg_attr(target_os = "none", no_std)]
+#![cfg(not(target_os = "none"))]
 
 mod error;
 mod load;

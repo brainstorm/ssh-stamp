@@ -83,7 +83,7 @@ cargo xtask esp32c6-devkitc build --release    # one CI job per board and chip
 cargo xtask esp32c6-devkitc clippy --release -- -D warnings
 cargo clippy -p xtask --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+cargo xtask esp32c6-devkitc doc --no-deps
 cargo test              # host-side crates, scoped by workspace default-members
 RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
   cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
@@ -148,10 +148,8 @@ therefore published by hand:
 
 ```
 cargo login
-cargo publish -p ssh-stamp-board-codegen    # host crate, published first
 RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
-  cargo publish --workspace --exclude ssh-stamp-board-codegen \
-  --target riscv32imac-unknown-none-elf
+  cargo publish --workspace --target riscv32imac-unknown-none-elf
 ```
 
 Then, in each crate's settings on crates.io, add `brainstorm/ssh-stamp` with

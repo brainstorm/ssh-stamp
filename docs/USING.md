@@ -193,7 +193,7 @@ not support yet, read the board catalog on
 locally:
 
 ```
-cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+cargo xtask esp32c6-devkitc doc --no-deps
 ```
 
 Then open the board support crate's front page,
