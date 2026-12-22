@@ -199,10 +199,12 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     // The persisted MAC: `mac` above is only the first-boot default, and
-    // using it would change the board's address on every power cycle.
+    // using it would change the board's address on every power cycle. Only
+    // `SSH_STAMP_WIFI_MAC_RANDOM` asks for that, which `resolve_mac` handles.
     let (stored_mac, ipv4_static) = {
         let c = config.lock().await;
-        (c.mac, c.ipv4_static.clone())
+        let mac = c.resolve_mac().expect("no entropy for a random MAC");
+        (mac, c.ipv4_static.clone())
     };
     let mut ethernet = W6300Ethernet::new(spawner, stored_mac, seed, ipv4_static, spi, int, reset);
     let stack = match ethernet.bring_up().await {
