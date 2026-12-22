@@ -35,6 +35,9 @@ mod handler;
 #[cfg(all(target_os = "none", feature = "sftp"))]
 mod sftpserver;
 
+/// Writing a streamed image into an OTA slot on NOR flash.
+pub mod flash;
+
 /// Module defining TLV types and constants for OTA updates
 ///
 /// Re-exporting this module for easier access from outside the crate: packer

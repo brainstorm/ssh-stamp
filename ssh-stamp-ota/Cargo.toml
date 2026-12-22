@@ -36,6 +36,7 @@ sunset-sftp = { workspace = true, optional = true }
 
 log.workspace = true
 sha2.workspace = true
+embedded-storage.workspace = true
 
 # Only for helpers and tests
 [target.'cfg(not(target_os = "none"))'.dependencies]
