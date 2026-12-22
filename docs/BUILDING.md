@@ -74,11 +74,20 @@ cargo xtask esp32c6-devkitc run --release
 ```
 
 To get the files a release ships instead, a `.bin` for `espflash` or a
-`.uf2` for the RP2350's USB bootloader:
+`.uf2` for the RP2350's USB bootloader (the BL616 gets a slot image and its
+bootloader):
 
 ```
 cargo xtask image --board w6300-evb-pico2 -o release-assets
 ```
+
+## The BL616 port
+
+The Bouffalo BL616 port lives in [`boards/ssh-stamp-bl`](../boards/ssh-stamp-bl/README.md),
+a cargo workspace of its own because its HAL and esp-hal link different
+`riscv-rt` crates. xtask builds it from there like any other board
+(`cargo xtask sipeed-m0s-dock build --release`), and flashes it through the
+boot ROM with [`tools/bflb-isp`](../tools/bflb-isp); see its README.
 
 ## Everything CI checks
 
@@ -89,6 +98,8 @@ cargo clippy -p xtask --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo xtask esp32c6-devkitc doc --no-deps
 cargo test              # host-side crates, scoped by workspace default-members
+cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
+cargo test --manifest-path boards/ssh-stamp-bl/Cargo.toml -p ssh-stamp-bl616-boot --lib
 RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
   cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
 ```

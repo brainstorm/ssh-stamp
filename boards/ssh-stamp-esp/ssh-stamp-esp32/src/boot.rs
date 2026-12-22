@@ -17,7 +17,7 @@
 
 use embassy_executor::SendSpawner;
 use esp_hal::interrupt::Priority;
-use esp_hal::peripherals::FROM_CPU_INTR1;
+use esp_hal::peripherals::FROM_CPU_INTR2;
 use esp_rtos::embassy::InterruptExecutor;
 use static_cell::StaticCell;
 
@@ -40,23 +40,19 @@ macro_rules! init_heap {
 /// else. This  registers the embassy time driver, so it must run before anything that
 /// uses `embassy-time`.
 ///
-/// The scheduler uses `FROM_CPU_INTR0` for context switching, so the macro
-/// consumes that singleton and hands back [`FROM_CPU_INTR1`] for the
-/// interrupt executor.
+/// Hands back [`FROM_CPU_INTR2`] for the interrupt executor.
 #[macro_export]
 macro_rules! start_rtos {
     ($peripherals:ident) => {{
         #[cfg(feature = "esp32")]
         $crate::esp_rtos::start(
             $crate::esp_hal::timer::timg::TimerGroup::new($peripherals.TIMG1).timer0,
-            $peripherals.FROM_CPU_INTR0,
         );
         #[cfg(not(feature = "esp32"))]
         $crate::esp_rtos::start(
             $crate::esp_hal::timer::systimer::SystemTimer::new($peripherals.SYSTIMER).alarm0,
-            $peripherals.FROM_CPU_INTR0,
         );
-        $peripherals.FROM_CPU_INTR1
+        $peripherals.FROM_CPU_INTR2
     }};
 }
 
@@ -69,14 +65,14 @@ macro_rules! start_rtos {
 /// them into scope, e.g:
 ///
 /// ```ignore
-/// ssh_stamp_esp32::boot!(peripherals, entropy, sw_int1);
+/// ssh_stamp_esp32::boot!(peripherals, entropy, sw_int2);
 /// ```
 ///
 /// `entropy` is the [`BootEntropy`](crate::entropy::BootEntropy), which must
 /// be kept until it is handed over to the radio.
 #[macro_export]
 macro_rules! boot {
-    ($peripherals:ident, $entropy:ident, $sw_int1:ident) => {
+    ($peripherals:ident, $entropy:ident, $sw_int2:ident) => {
         $crate::init_heap!();
         $crate::esp_bootloader_esp_idf::esp_app_desc!();
         $crate::logger::init();
@@ -89,19 +85,26 @@ macro_rules! boot {
 
         // Enable true random number generation before the config is created, so
         // the WiFi password and SSH host key have cryptographically secure values.
+        #[cfg(feature = "esp32")]
+        let $entropy = $crate::entropy::BootEntropy::start(
+            $peripherals.RNG,
+            $peripherals.ADC1,
+            $peripherals.I2S0,
+        );
+        #[cfg(not(feature = "esp32"))]
         let $entropy = $crate::entropy::BootEntropy::start($peripherals.RNG, $peripherals.ADC1);
 
         $crate::flash_init($peripherals.FLASH);
-        let $sw_int1 = $crate::start_rtos!($peripherals);
+        let $sw_int2 = $crate::start_rtos!($peripherals);
     };
 }
 
-/// Starts the `InterruptExecutor` on the [`FROM_CPU_INTR1`] left over from
+/// Starts the `InterruptExecutor` on the [`FROM_CPU_INTR2`] handed back by
 /// [`start_rtos!`](macro@crate::start_rtos), and returns its spawner.
-pub fn start_interrupt_executor(sw_int1: FROM_CPU_INTR1<'static>) -> SendSpawner {
-    static INT_EXECUTOR: StaticCell<InterruptExecutor<1>> = StaticCell::new(); // 0 is used for esp_rtos
+pub fn start_interrupt_executor(sw_int2: FROM_CPU_INTR2<'static>) -> SendSpawner {
+    static INT_EXECUTOR: StaticCell<InterruptExecutor<2>> = StaticCell::new();
 
-    let interrupt_executor = INT_EXECUTOR.init_with(|| InterruptExecutor::new(sw_int1));
+    let interrupt_executor = INT_EXECUTOR.init_with(|| InterruptExecutor::new(sw_int2));
     cfg_if::cfg_if! {
         if #[cfg(any(feature = "esp32", feature = "esp32s2", feature = "esp32s3"))] {
             let interrupt_spawner = interrupt_executor.start(Priority::Priority3);

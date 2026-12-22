@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "ssh-stamp-bl616-boards"
+authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
+description = "Board Support Package — per-PCB pin mappings for ssh-stamp-bl616"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[features]
+board-sipeed-m0s-dock = []
+
+[build-dependencies]
+ssh-stamp-board-codegen = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

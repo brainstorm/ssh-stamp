@@ -28,6 +28,7 @@ jobs:
       #
       # `extra_features` applies the additional features for lints, only using
       # one representative board to avoid re-compiling everything unnecessarily.
+      # `hil: false` marks targets without hardware-in-the-loop tests.
       matrix:
         target: [
             # Chips without a BSP entry, i.e. library-only builds.
@@ -43,7 +44,8 @@ jobs:
             { name: "esp32c61-devkitc", xtensa: false },
             { name: "esp32-s2-saola", xtensa: true },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack" },
-            { name: "w6300-evb-pico2", xtensa: false, no_hil: true, extra_features: "ipv6" },
+            { name: "w6300-evb-pico2", xtensa: false, hil: false, extra_features: "ipv6" },
+            { name: "sipeed-m0s-dock", xtensa: false, hil: false, extra_features: "sftp-ota,ipv6" },
         ]
     steps:
       - name: Cache
@@ -61,7 +63,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           ldproxy: false
-          version: 1.96.0
+          version: 1.100.0
 
       - name: Build
         run: cargo xtask ${{ matrix.target.name }} build --release
@@ -72,7 +74,7 @@ jobs:
       # Nothing can depend on a test crate, so the HIL crate is never part of the
       # dependency graph, which is why linting it is run separately.
       - name: Clippy HIL tests
-        if: ${{ !matrix.target.no_hil }}
+        if: matrix.target.hil != false
         run: cargo xtask ${{ matrix.target.name }} clippy --release -p ssh-stamp-esp32-hil --tests -- -D warnings
       # Also apply clippy to all features for the boards, to make sure that
       # everything gets linted.
@@ -99,6 +101,11 @@ jobs:
       # documented patch, and warns once upstream publishes a newer release.
       - name: Vendored crates match upstream
         run: vendor/check.sh
+      - name: Format the BL616 workspace
+        run: cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
+      # The BL616 bootloader's slot selection and rollback, on the host.
+      - name: Test the BL616 bootloader
+        run: cargo test --manifest-path boards/ssh-stamp-bl/Cargo.toml -p ssh-stamp-bl616-boot --lib
 
   packer:
     name: OTA Packer
@@ -127,7 +134,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: |
-          for target in esp32c6-devkitc esp32c3 w6300-evb-pico2 rp2350; do
+          for target in esp32c6-devkitc esp32c3 w6300-evb-pico2 rp2350 sipeed-m0s-dock; do
             cargo xtask "$target" doc --no-deps
           done
 

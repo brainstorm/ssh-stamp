@@ -9,28 +9,68 @@
 //!
 //! Provides access to flash storage for configuration persistence and firmware updates.
 
-use embedded_storage::nor_flash::NorFlash;
 use esp_bootloader_esp_idf::ota::OtaImageState;
 use esp_bootloader_esp_idf::ota_updater::OtaUpdater;
-use esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN;
+use esp_bootloader_esp_idf::partitions::{
+    self, AutoFlashRegion, FlashRegion, FlashStorage, PARTITION_TABLE_MAX_LEN,
+};
 use esp_hal::peripherals::FLASH;
-use esp_storage::FlashStorage;
 use log::{debug, error};
-use ssh_stamp::store::{ConfigStore, ConfigStoreCell};
+use ssh_stamp::store::{ConfigStorage, ConfigStore, ConfigStoreCell, ConfigWindow};
 use ssh_stamp_hal::{FlashError, HalError, OtaActions};
+use ssh_stamp_ota::flash::write_chunk;
 use sunset_async::SunsetMutex;
 
-/// This port's config store: `esp-storage`'s flash plus the store's scratch
+/// Label of the partition `ssh_stamp::store` keeps the config in (see
+/// `partitions.csv`).
+const CONFIG_PARTITION: &str = "app_config";
+
+/// The flash driver, lending the config partition to the shared store.
+///
+/// esp-hal's own flash writes are `unsafe`; going through the partition's
+/// [`FlashRegion`] keeps this crate safe and confines config writes to the
+/// partition.
+pub struct EspStorage(FlashStorage<'static>);
+
+impl ConfigStorage for EspStorage {
+    type Flash<'a> = ConfigWindow<FlashRegion<'a, 'static>>;
+
+    fn config_flash(&mut self) -> Result<Self::Flash<'_>, HalError> {
+        config_partition(&mut self.0).map_err(|e| {
+            error!("No usable {CONFIG_PARTITION} partition in the partition table: {e}");
+            HalError::Flash(FlashError::InternalError)
+        })
+    }
+}
+
+/// The config partition, or why it cannot be used: the partition table cannot
+/// be read, has no such partition, or that partition is encrypted.
+fn config_partition<'a>(
+    flash: &'a mut FlashStorage<'static>,
+) -> Result<ConfigWindow<FlashRegion<'a, 'static>>, partitions::Error> {
+    let mut table = [0u8; PARTITION_TABLE_MAX_LEN];
+    let entry = partitions::read_partition_table(flash, &mut table)?
+        .iter()
+        .find(|p| p.label_as_str() == CONFIG_PARTITION)
+        .ok_or(partitions::Error::Invalid)?;
+    // A region is addressed from the start of its partition.
+    Ok(ConfigWindow::new(entry.as_flash_region(flash)?, 0))
+}
+
+/// This port's config store: the flash driver plus the store's scratch
 /// buffer. The pairing and the singleton below are shared with every other
 /// port; only the storage type is ESP-specific.
-pub type FlashBuffer = ConfigStore<FlashStorage<'static>>;
+pub type FlashBuffer = ConfigStore<EspStorage>;
 
 /// The config store singleton, also the OTA writer's way to the flash.
-pub static CONFIG_STORE: ConfigStoreCell<FlashStorage<'static>> = ConfigStoreCell::new();
+pub static CONFIG_STORE: ConfigStoreCell<EspStorage> = ConfigStoreCell::new();
 
 /// Initialize flash storage
 pub fn init(flash: FLASH<'static>) {
-    CONFIG_STORE.init(FlashStorage::new(flash));
+    match FlashStorage::new(flash, esp_hal::flash::Config::default()) {
+        Ok(flash) => CONFIG_STORE.init(EspStorage(flash)),
+        Err(e) => error!("Flash driver init failed: {e:?}"),
+    }
 }
 
 /// Get flash storage and buffer
@@ -55,7 +95,7 @@ impl EspOtaWriter {
         };
         let mut fb = fb.lock().await;
 
-        let (storage, _) = fb.split_ref_mut();
+        let storage = &mut fb.storage_mut().0;
         let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
 
         let mut ota = OtaUpdater::new(storage, &mut buff_ota)
@@ -75,12 +115,12 @@ impl EspOtaWriter {
         };
         let mut fb = fb.lock().await;
 
-        let (storage, _) = fb.split_ref_mut();
+        let storage = &mut fb.storage_mut().0;
         let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
 
         let mut ota = OtaUpdater::new(storage, &mut buff_ota)
             .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-        let (mut target_partition, part_type) = ota
+        let (target_partition, part_type) = ota
             .next_partition()
             .map_err(|_| HalError::Flash(FlashError::InternalError))?;
 
@@ -91,15 +131,17 @@ impl EspOtaWriter {
             data.len()
         );
 
-        // `as_nor_flash` refuses a region whose partition is encrypted,
-        // rather than silently writing plaintext through it.
-        let mut target_partition = target_partition
-            .as_nor_flash()
-            .map_err(|_| HalError::Flash(FlashError::Write))?;
-        NorFlash::write(&mut target_partition, offset, data)
-            .map_err(|_| HalError::Flash(FlashError::Write))?;
-
-        Ok(())
+        // Chunks arrive at arbitrary offsets and lengths, so `write_chunk`
+        // erases each sector as the image reaches it and pads partial words.
+        // An encrypted slot needs 16-byte blocks, which that cannot pad.
+        let AutoFlashRegion::Plain(mut target_partition) = target_partition else {
+            error!("OTA into an encrypted partition is not supported");
+            return Err(HalError::Flash(FlashError::Write));
+        };
+        write_chunk(&mut target_partition, offset, data).map_err(|e| {
+            error!("OTA write at offset {offset} failed: {e:?}");
+            HalError::Flash(FlashError::Write)
+        })
     }
 
     async fn activate_next_ota_slot() -> Result<(), HalError> {
@@ -109,7 +151,7 @@ impl EspOtaWriter {
         };
         let mut fb = fb.lock().await;
 
-        let (storage, _) = fb.split_ref_mut();
+        let storage = &mut fb.storage_mut().0;
         let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
 
         let mut ota = OtaUpdater::new(storage, &mut buff_ota)
@@ -138,7 +180,7 @@ impl OtaActions for EspOtaWriter {
         };
         let mut fb = fb.lock().await;
 
-        let (storage, _) = fb.split_ref_mut();
+        let storage = &mut fb.storage_mut().0;
         let mut buff_ota = [0u8; PARTITION_TABLE_MAX_LEN];
 
         let mut ota = OtaUpdater::new(storage, &mut buff_ota)

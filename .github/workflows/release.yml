@@ -133,7 +133,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           ldproxy: false
-          version: 1.95.0.0
+          version: 1.100.0.0
 
       - name: Install espflash
         uses: taiki-e/install-action@v2

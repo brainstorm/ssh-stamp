@@ -1,6 +1,7 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 
 Files: Cargo.lock
+       boards/ssh-stamp-bl/Cargo.lock
 Copyright: 2025 Roman Valls Guimera <brainstorm@nopcode.org>
 License: CC0-1.0
 

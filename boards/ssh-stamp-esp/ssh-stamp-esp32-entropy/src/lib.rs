@@ -59,6 +59,8 @@
 
 use core::mem::MaybeUninit;
 
+#[cfg(feature = "esp32")]
+use esp_hal::peripherals::I2S0;
 use esp_hal::peripherals::{ADC1, RNG};
 use zeroize::Zeroizing;
 
@@ -80,10 +82,20 @@ impl BootEntropy {
     /// Switches the ADC entropy source on.
     ///
     /// From here until [`BootEntropy::hand_over_to_radio`], [`fill`] and
-    /// `getrandom` produce true random numbers.
-    pub fn start(rng: RNG<'static>, adc: ADC1<'static>) -> Self {
+    /// `getrandom` produce true random numbers. On the ESP32 the ADC is
+    /// clocked through I2S0, so that is taken too.
+    pub fn start(
+        rng: RNG<'static>,
+        adc: ADC1<'static>,
+        #[cfg(feature = "esp32")] i2s: I2S0<'static>,
+    ) -> Self {
         Self {
-            _source: source::enable(rng, adc),
+            _source: source::enable(
+                rng,
+                adc,
+                #[cfg(feature = "esp32")]
+                i2s,
+            ),
         }
     }
 
@@ -145,6 +157,8 @@ fn fill_uninit(dest: &mut [MaybeUninit<u8>]) -> Result<(), getrandom::Error> {
 /// Chips with a TRNG driver in esp-hal.
 #[cfg(not(any(feature = "esp32c5", feature = "esp32c61")))]
 mod source {
+    #[cfg(feature = "esp32")]
+    use esp_hal::peripherals::I2S0;
     use esp_hal::peripherals::{ADC1, RNG};
     use esp_hal::rng::{Trng, TrngSource};
 
@@ -153,9 +167,18 @@ mod source {
         _source: TrngSource<'static>,
     }
 
-    pub(crate) fn enable(rng: RNG<'static>, adc: ADC1<'static>) -> Source {
+    pub(crate) fn enable(
+        rng: RNG<'static>,
+        adc: ADC1<'static>,
+        #[cfg(feature = "esp32")] i2s: I2S0<'static>,
+    ) -> Source {
         Source {
-            _source: TrngSource::new(rng, adc),
+            _source: TrngSource::new(
+                rng,
+                adc,
+                #[cfg(feature = "esp32")]
+                i2s,
+            ),
         }
     }
 

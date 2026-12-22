@@ -55,7 +55,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           ldproxy: false
-          version: 1.96.0
+          version: 1.100.0
       - name: Install cargo-bloat
         uses: taiki-e/install-action@v2
         with:

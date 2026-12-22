@@ -4,12 +4,16 @@
 
 //! `xtask image` builds the release firmware for a board and writes the files
 //! a user flashes: `ssh-stamp-<board>.elf`, plus a `.bin` for `espflash` or a
-//! `.uf2` for the RP2350's USB bootloader.
+//! `.uf2` for the RP2350's USB bootloader. The BL616 gets a `.bin` holding a
+//! slot's contents, which is also what an OTA update carries, and a
+//! `-bootloader.bin` for flash offset 0.
 
-use crate::board::{self, Board, ImageFormat};
+use crate::board::{self, Board, Family};
+use crate::cmd::cargo;
 use crate::uf2;
 use crate::util::shell;
 use anyhow::{Context, Result};
+use bflb_isp::image;
 use clap::Args as ClapArgs;
 use std::fs;
 use std::path::{Path, PathBuf, absolute};
@@ -31,30 +35,43 @@ pub fn run(args: &Args) -> Result<()> {
     let output = absolute(&args.output)?;
     let sh = shell()?;
 
-    board.build(&sh, board::PROFILE, &board.features(&[]), &[])?;
-    let elf = sh.current_dir().join(board.elf_path(board::PROFILE));
+    // The same build as `cargo xtask <board> build`, bootloader included.
+    cargo::run(&[board.name, "build", "--profile", board::PROFILE].map(String::from))?;
+    let elf = board.elf_path(board::PROFILE);
 
     fs::create_dir_all(&output).with_context(|| format!("creating {}", output.display()))?;
-    let file = |extension: &str| output.join(format!("ssh-stamp-{}.{extension}", board.name));
+    let file = |suffix: &str| output.join(format!("ssh-stamp-{}{suffix}", board.name));
 
-    let image = match board.platform.image {
-        ImageFormat::EspIdf => {
-            let image = file("bin");
-            espflash_image(&sh, board, &elf, &image)?;
-            image
+    match board.family {
+        Family::Esp => espflash_image(&sh, board, &elf, &file(".bin"))?,
+        Family::Rp2350 => write(&file(".uf2"), &uf2::from_elf(&read(&elf)?)?)?,
+        Family::Bouffalo { .. } => {
+            let bootloader = board
+                .bootloader_elf_path(board::PROFILE)
+                .context("a Bouffalo board without a bootloader")?;
+            write(&file(".bin"), &image::flatten_elf(&read(&elf)?)?)?;
+            write(
+                &file("-bootloader.bin"),
+                &image::pack_elf(&read(&bootloader)?)?,
+            )?;
         }
-        ImageFormat::Uf2 => {
-            let image = file("uf2");
-            let data = fs::read(&elf).with_context(|| format!("reading {}", elf.display()))?;
-            fs::write(&image, uf2::from_elf(&data)?)
-                .with_context(|| format!("writing {}", image.display()))?;
-            image
-        }
-    };
-    fs::copy(&elf, file("elf")).with_context(|| format!("copying {}", elf.display()))?;
+    }
+    fs::copy(&elf, file(".elf")).with_context(|| format!("copying {}", elf.display()))?;
 
-    eprintln!("=== wrote {} ===", image.display());
+    eprintln!(
+        "=== wrote {} images to {} ===",
+        board.name,
+        output.display()
+    );
     Ok(())
+}
+
+fn read(path: &Path) -> Result<Vec<u8>> {
+    fs::read(path).with_context(|| format!("reading {}", path.display()))
+}
+
+fn write(path: &Path, data: &[u8]) -> Result<()> {
+    fs::write(path, data).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Converts `elf` with `espflash save-image`.

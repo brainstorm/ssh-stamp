@@ -41,51 +41,85 @@ impl fmt::Display for Toolchain {
     }
 }
 
-/// The file format a platform's bootloader takes.
+/// The chip family a board's firmware is built and flashed for.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum ImageFormat {
-    /// The ESP-IDF application image, made by `espflash`.
-    EspIdf,
-    /// UF2, dropped onto the USB bootloader's drive.
-    Uf2,
+pub enum Family {
+    /// Espressif chips: built in the root workspace, flashed with espflash.
+    Esp,
+    /// Bouffalo chips: built in their own workspace, whose HAL's `riscv-rt`
+    /// clashes with `esp-riscv-rt`, and flashed through the boot ROM's ISP.
+    /// The firmware runs from an A/B slot behind ssh-stamp's own bootloader.
+    Bouffalo {
+        /// The flash range ssh-stamp keeps its config in.
+        config: (u32, u32),
+        /// The flash range of the bootloader's update records.
+        otadata: (u32, u32),
+        /// Where the slot a USB flash writes starts.
+        slot: u32,
+    },
+    /// The Raspberry Pi RP2350: built in the root workspace, flashed over a
+    /// debug probe or by dropping a UF2 onto its USB bootloader's drive.
+    Rp2350,
 }
 
-/// What the boards and chips of one firmware crate have in common.
-#[derive(Debug, Eq, PartialEq)]
-pub struct Platform {
-    /// The firmware package, which is also the name of its binary.
-    pub package: &'static str,
-    /// The directory of the board definition TOMLs.
-    pub boards_dir: &'static str,
-    /// The package with the on-hardware tests.
-    pub hil_package: Option<&'static str>,
-    /// How the firmware is flashed.
-    pub image: ImageFormat,
+impl Family {
+    /// The cargo workspace, relative to the root one.
+    pub fn workspace(self) -> &'static str {
+        match self {
+            Family::Esp | Family::Rp2350 => ".",
+            Family::Bouffalo { .. } => "boards/ssh-stamp-bl",
+        }
+    }
+
+    /// The firmware package, which is also its binary.
+    pub fn package(self) -> &'static str {
+        match self {
+            Family::Esp => "ssh-stamp-esp32",
+            Family::Bouffalo { .. } => "ssh-stamp-bl616",
+            Family::Rp2350 => "ssh-stamp-rp2350",
+        }
+    }
+
+    /// The directory of the board definition TOMLs, relative to the root
+    /// workspace.
+    pub fn boards_dir(self) -> &'static str {
+        match self {
+            Family::Esp => "boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards",
+            Family::Bouffalo { .. } => "boards/ssh-stamp-bl/ssh-stamp-bl616-boards/boards",
+            Family::Rp2350 => "ssh-stamp-rp2350-boards/boards",
+        }
+    }
+
+    /// The package with the on-hardware tests, for families that have them.
+    pub fn hil_package(self) -> Option<&'static str> {
+        match self {
+            Family::Esp => Some("ssh-stamp-esp32-hil"),
+            Family::Bouffalo { .. } | Family::Rp2350 => None,
+        }
+    }
+
+    /// The bootloader package, also its binary, and the feature that builds
+    /// it, for families that ship their own.
+    pub fn bootloader(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Family::Esp | Family::Rp2350 => None,
+            Family::Bouffalo { .. } => Some(("ssh-stamp-bl616-boot", "bootloader")),
+        }
+    }
+
+    /// The directory cargo runs in for this family.
+    pub fn workspace_dir(self) -> PathBuf {
+        workspace_root().join(self.workspace())
+    }
 }
-
-/// The Espressif chips.
-pub const ESP32: Platform = Platform {
-    package: "ssh-stamp-esp32",
-    boards_dir: "boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards",
-    hil_package: Some("ssh-stamp-esp32-hil"),
-    image: ImageFormat::EspIdf,
-};
-
-/// The Raspberry Pi RP2350.
-pub const RP2350: Platform = Platform {
-    package: "ssh-stamp-rp2350",
-    boards_dir: "ssh-stamp-rp2350-boards/boards",
-    hil_package: None,
-    image: ImageFormat::Uf2,
-};
 
 /// A board the firmware can be built and flashed for.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Board {
     /// The board name.
     pub name: &'static str,
-    /// The platform the board belongs to.
-    pub platform: &'static Platform,
+    /// The chip family, which picks the workspace and flasher.
+    pub family: Family,
     /// The feature that selects the board's pins.
     pub feature: &'static str,
     /// The `SoC` for this board.
@@ -112,8 +146,8 @@ pub struct Board {
 pub struct Chip {
     /// The chip name, which is also the cargo feature that selects it.
     pub name: &'static str,
-    /// The platform the chip belongs to.
-    pub platform: &'static Platform,
+    /// The chip family, which picks the workspace.
+    pub family: Family,
     /// The rust target.
     pub target: &'static str,
     /// The toolchain that builds this target.
@@ -172,12 +206,16 @@ const ESP32S3_RAM: &[(u64, u64)] = &[
 /// The RAM regions of the RP2350: the striped banks, then the two direct ones.
 /// Must match `ssh-stamp-rp2350/memory.x`.
 const RP2350_RAM: &[(u64, u64)] = &[(0x2000_0000, 0x2008_0000), (0x2008_0000, 0x2008_2000)];
+/// The BL616's OCRAM and WRAM.
+///
+/// Sourced from bl-hal's memory map and the BL616 reference manual.
+const BL616_RAM: &[(u64, u64)] = &[(0x62FC_0000, 0x6301_0000), (0x6301_0000, 0x6303_8000)];
 
 /// Every board supported by the xtask.
 pub const BOARDS: &[Board] = &[
     Board {
         name: "esp32c5-devkitc",
-        platform: &ESP32,
+        family: Family::Esp,
         feature: "board-esp32c5-devkitc",
         soc: "esp32c5",
         target: "riscv32imac-unknown-none-elf",
@@ -190,7 +228,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32c6-devkitc",
-        platform: &ESP32,
+        family: Family::Esp,
         feature: "board-esp32c6-devkitc",
         soc: "esp32c6",
         target: "riscv32imac-unknown-none-elf",
@@ -203,7 +241,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32c61-devkitc",
-        platform: &ESP32,
+        family: Family::Esp,
         feature: "board-esp32c61-devkitc",
         soc: "esp32c61",
         target: "riscv32imac-unknown-none-elf",
@@ -216,7 +254,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "esp32-s2-saola",
-        platform: &ESP32,
+        family: Family::Esp,
         feature: "board-esp32-s2-saola",
         soc: "esp32s2",
         target: "xtensa-esp32s2-none-elf",
@@ -229,7 +267,7 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "waveshare-esp32-s3-touch-lcd-43",
-        platform: &ESP32,
+        family: Family::Esp,
         feature: "board-waveshare-esp32-s3-touch-lcd-43",
         soc: "esp32s3",
         target: "xtensa-esp32s3-none-elf",
@@ -242,13 +280,31 @@ pub const BOARDS: &[Board] = &[
     },
     Board {
         name: "w6300-evb-pico2",
-        platform: &RP2350,
+        family: Family::Rp2350,
         feature: "board-w6300-evb-pico2",
         soc: "rp2350",
         target: "thumbv8m.main-none-eabihf",
         toolchain: Toolchain::Workspace,
         build_std: false,
         ram: RP2350_RAM,
+        partitions: None,
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "sipeed-m0s-dock",
+        // See the BL616 `flash.rs` and `ssh-stamp-bl616-boot`.
+        family: Family::Bouffalo {
+            config: (0x3F_F000, 0x40_0000),
+            otadata: (0xE000, 0x1_0000),
+            slot: 0x1_0000,
+        },
+        feature: "board-sipeed-m0s-dock",
+        soc: "bl616",
+        target: "riscv32imac-unknown-none-elf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        ram: BL616_RAM,
         partitions: None,
         max_flash_kib: None,
         max_ram_kib: None,
@@ -261,63 +317,63 @@ pub const BOARDS: &[Board] = &[
 pub const CHIPS: &[Chip] = &[
     Chip {
         name: "esp32",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "xtensa-esp32-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "esp32c2",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "riscv32imc-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c3",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "riscv32imc-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c5",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c6",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c61",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32s2",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "xtensa-esp32s2-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "esp32s3",
-        platform: &ESP32,
+        family: Family::Esp,
         target: "xtensa-esp32s3-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "rp2350",
-        platform: &RP2350,
+        family: Family::Rp2350,
         target: "thumbv8m.main-none-eabihf",
         toolchain: Toolchain::Workspace,
         build_std: false,
@@ -413,6 +469,14 @@ impl Target {
         }
     }
 
+    /// The chip family the target belongs to.
+    pub fn family(&self) -> Family {
+        match self {
+            Target::Board(board) => board.family,
+            Target::Chip(chip) => chip.family,
+        }
+    }
+
     /// The directory where cargo puts the artifacts.
     pub fn target_dir(&self) -> PathBuf {
         match self {
@@ -428,7 +492,7 @@ impl Target {
             "--target".into(),
             self.triple().into(),
             "-p".into(),
-            self.platform().package.into(),
+            self.family().package().into(),
         ];
 
         if let Target::Chip(_) = self {
@@ -465,7 +529,7 @@ impl Target {
         let toolchain = self.toolchain().cargo_arg();
         let triple = self.triple();
         let features = self.feature_args();
-        let package = self.platform().package;
+        let package = self.family().package();
         let format = "{p}";
 
         let metadata = cmd!(
@@ -490,14 +554,6 @@ impl Target {
         }
         arguments.extend(self.feature_args());
         Ok(arguments)
-    }
-
-    /// The platform the target belongs to.
-    fn platform(&self) -> &'static Platform {
-        match self {
-            Target::Board(board) => board.platform,
-            Target::Chip(chip) => chip.platform,
-        }
     }
 
     /// The rust target triple.
@@ -534,9 +590,9 @@ impl Target {
 
     /// The cargo arguments that select the HIL test crate for this target.
     ///
-    /// `None` if the platform has no such tests.
+    /// `None` if the family has no such tests.
     pub fn hil_selection_args(&self) -> Option<Vec<String>> {
-        let package = self.platform().hil_package?;
+        let package = self.family().hil_package()?;
         let mut arguments = vec![
             "--target".into(),
             self.triple().into(),
@@ -577,7 +633,10 @@ impl Target {
 impl Chip {
     /// The directory for artifacts.
     pub fn target_dir(&self) -> PathBuf {
-        PathBuf::from("target").join("chips").join(self.name)
+        workspace_root()
+            .join("target")
+            .join("chips")
+            .join(self.name)
     }
 }
 
@@ -608,17 +667,31 @@ impl Board {
         if profile == "dev" { "debug" } else { profile }
     }
 
-    /// The directory where cargo puts the artifacts.
+    /// The directory where cargo puts the artifacts, in the root workspace's
+    /// target directory whichever workspace builds the board.
     pub fn target_dir(&self) -> PathBuf {
-        PathBuf::from("target").join("boards").join(self.name)
+        workspace_root()
+            .join("target")
+            .join("boards")
+            .join(self.name)
     }
 
     /// The path to the firmware ELF for a profile.
     pub fn elf_path(&self, profile: &str) -> PathBuf {
+        self.binary_path(profile, self.family.package())
+    }
+
+    /// The path to the bootloader ELF for a profile, if the board has one.
+    pub fn bootloader_elf_path(&self, profile: &str) -> Option<PathBuf> {
+        let (package, _) = self.family.bootloader()?;
+        Some(self.binary_path(profile, package))
+    }
+
+    fn binary_path(&self, profile: &str, binary: &str) -> PathBuf {
         self.target_dir()
             .join(self.target)
             .join(Self::profile_dir(profile))
-            .join(self.platform.package)
+            .join(binary)
     }
 
     /// The cargo arguments used by `build` and `bloat`.
@@ -631,9 +704,9 @@ impl Board {
             "--target-dir".into(),
             self.target_dir().display().to_string(),
             "-p".into(),
-            self.platform.package.into(),
+            self.family.package().into(),
             "--bin".into(),
-            self.platform.package.into(),
+            self.family.package().into(),
             "--no-default-features".into(),
             "--features".into(),
             features.into(),
@@ -657,6 +730,7 @@ impl Board {
     ) -> Result<()> {
         let toolchain = self.toolchain.cargo_arg();
         let selection = self.cargo_selection(profile, features);
+        let _dir = sh.push_dir(self.family.workspace_dir());
 
         eprintln!(
             "=== building {} (profile: {profile}, features: {features}) ===",
@@ -686,6 +760,7 @@ impl Board {
         let toolchain = self.toolchain.cargo_arg();
         let selection = self.cargo_selection(profile, features);
         let top = top.to_string();
+        let _dir = sh.push_dir(self.family.workspace_dir());
 
         let output = cmd!(
             sh,
@@ -738,7 +813,7 @@ impl BoardToml {
     /// Create the board configuration from the workspace definition.
     pub fn from_workspace(board: &Board) -> Result<BoardToml> {
         let path = workspace_root()
-            .join(board.platform.boards_dir)
+            .join(board.family.boards_dir())
             .join(format!("{}.toml", board.name));
         let definition = fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
@@ -832,7 +907,7 @@ mod tests {
     }
 
     #[test]
-    fn platforms_select_their_own_packages() {
+    fn families_select_their_own_packages() {
         let rp2350 = Target::find("w6300-evb-pico2").unwrap();
         assert!(
             rp2350
@@ -890,6 +965,23 @@ mod tests {
             linked_members(&metadata.to_string(), tree).unwrap(),
             ["ssh-stamp", "ssh-stamp-hal"]
         );
+    }
+
+    #[test]
+    fn bouffalo_boards_build_in_their_workspace() {
+        let board = find("sipeed-m0s-dock").unwrap();
+        assert!(
+            board
+                .family
+                .workspace_dir()
+                .ends_with("boards/ssh-stamp-bl")
+        );
+        assert!(board.elf_path("release").ends_with(
+            "target/boards/sipeed-m0s-dock/riscv32imac-unknown-none-elf/release/ssh-stamp-bl616"
+        ));
+        let args = Target::Board(board).selection_args();
+        assert_eq!(args[3], "ssh-stamp-bl616");
+        assert!(board.target_dir().is_absolute());
     }
 
     #[test]

@@ -43,16 +43,19 @@ members = [
     "ssh-stamp-rp2350",
     "ssh-stamp-rp2350-boards",
     "ssh-stamp-ota",
+    "tools/bflb-isp",
     "xtask",
 ]
-# Third-party code we only carry a patch against. Excluded so `cargo fmt
+# Third-party code we only carry a patch against is excluded so `cargo fmt
 # --all` and the workspace lints leave it alone: it has to stay diffable
 # against the upstream release it came from.
-exclude = ["vendor/embassy-net-wiznet"]
+# The BL616 port is its own workspace: bl-hal links riscv-rt 0.18 and esp-hal
+# links esp-riscv-rt, and cargo allows one `links = "riscv-rt"` per lockfile.
+exclude = ["vendor/embassy-net-wiznet", "boards/ssh-stamp-bl"]
 # What a `cargo test` / `build` / `check` at the root operates on. Any crates
 # that are buildable on the host are here. The firmware crates are left out
 # and must be run using the `cargo xtask <target> <cargo command>` syntax.
-default-members = [".", "ssh-stamp-board-codegen", "ssh-stamp-ota", "xtask"]
+default-members = [".", "ssh-stamp-board-codegen", "ssh-stamp-ota", "tools/bflb-isp", "xtask"]
 
 [workspace.package]
 version = "1.0.4"
@@ -97,9 +100,9 @@ embassy-futures = "0.1.2"
 heapless = "0.9"
 
 # ESP32
-esp-hal = { version = "1.2", features = ["unstable", "log-04"] }
+esp-hal = { version = "1.3", features = ["unstable", "log-04"] }
 # Build-time configuration.
-esp-config = { version = "0.8", default-features = false }
+esp-config = { version = "0.9", default-features = false }
 
 # SSH protocol
 sunset = { version = "0.6.0", default-features = false, features = [
@@ -196,9 +199,11 @@ pastey = { workspace = true }
 
 [dev-dependencies]
 embedded-storage-inmemory = "0.1"
+# The host's critical section, for the embassy pipes in `src/uart.rs`.
+critical-section = { version = "1.2", features = ["std"] }
 
 [build-dependencies]
-esp-config = { version = "0.8", features = ["build"] }
+esp-config = { version = "0.9", features = ["build"] }
 
 [profile.dev]
 opt-level = 0
@@ -214,9 +219,6 @@ lto = 'fat'
 opt-level = "s"
 overflow-checks = true
 panic = "abort"
-
-[profile.dev.package.esp-storage]
-opt-level = "s"
 
 [profile.dev.package.esp-radio]
 opt-level = "s"

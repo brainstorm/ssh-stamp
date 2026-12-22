@@ -21,7 +21,7 @@ mod tests {
 
     #[init]
     fn init() -> Context {
-        boot!(_peripherals, boot_entropy, _sw_int1);
+        boot!(_peripherals, boot_entropy, _sw_int2);
 
         Context {
             _boot_entropy: boot_entropy,
@@ -32,14 +32,14 @@ mod tests {
     async fn config_flash_create_load(_context: Context) {
         let flash_guard = get_flash_n_buffer().expect("flash was initialised in init");
         let mut fb = flash_guard.lock().await;
-        let (flash, buf) = fb.split_ref_mut();
+        let (mut flash, buf) = fb.config_flash().expect("app_config partition");
 
         // Define a test mac to avoid confusion with any real board.
         let mac = [0x02, 0x03, 0x04, 0x05, 0x06, 0x07];
         let pins = UartPins { rx: 10, tx: 11 };
 
-        let created = create(flash, buf, mac, pins).expect("saving a config");
-        let loaded = load(flash, buf).expect("reading the config back");
+        let created = create(&mut flash, buf, mac, pins).expect("saving a config");
+        let loaded = load(&mut flash, buf).expect("reading the config back");
 
         assert_eq!(loaded.mac, mac);
         assert_eq!(loaded.uart_pins, UartPins { rx: 10, tx: 11 });

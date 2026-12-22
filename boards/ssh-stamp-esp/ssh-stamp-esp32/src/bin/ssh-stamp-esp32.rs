@@ -50,7 +50,7 @@ use sunset_async::SunsetMutex;
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
-    ssh_stamp_esp32::boot!(peripherals, boot_entropy, sw_int1);
+    ssh_stamp_esp32::boot!(peripherals, boot_entropy, sw_int2);
 
     #[cfg(feature = "sftp-ota")]
     {
@@ -102,7 +102,7 @@ async fn main(spawner: Spawner) -> ! {
     let config: &'static SunsetMutex<SSHStampConfig> = CONFIG.init(SunsetMutex::new(flash_config));
 
     mem_probe::checkpoint(Checkpoint::Boot);
-    let interrupt_spawner = start_interrupt_executor(sw_int1);
+    let interrupt_spawner = start_interrupt_executor(sw_int2);
     let uart_buf = spawn_uart(interrupt_spawner, peripherals.UART1, pins, uart_params);
 
     #[cfg(feature = "can")]
