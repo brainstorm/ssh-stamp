@@ -261,7 +261,7 @@ pub const BOARDS: &[Board] = &[
         toolchain: Toolchain::Esp,
         build_std: true,
         ram: ESP32S2_RAM,
-        partitions: None,
+        partitions: Some(PARTITIONS),
         max_flash_kib: None,
         max_ram_kib: None,
     },
@@ -965,6 +965,24 @@ mod tests {
             linked_members(&metadata.to_string(), tree).unwrap(),
             ["ssh-stamp", "ssh-stamp-hal"]
         );
+    }
+
+    /// Without its table an ESP32 board has no `app_config` partition, and the
+    /// firmware refuses to boot.
+    #[test]
+    fn esp_boards_flash_their_partition_table() {
+        let config = fs::read_to_string(workspace_root().join(".cargo/config.toml")).unwrap();
+        let config: toml::Table = toml::from_str(&config).unwrap();
+
+        for board in BOARDS.iter().filter(|b| b.family == Family::Esp) {
+            let table = board.partitions.expect(board.name);
+            let runner = config["target"][board.target]["runner"].as_str().unwrap();
+            assert!(
+                runner.contains(&format!("--partition-table {table}")),
+                "{}: {runner}",
+                board.name
+            );
+        }
     }
 
     #[test]
