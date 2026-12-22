@@ -220,6 +220,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bflb-isp"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "object 0.37.3",
+ "serial2",
+ "sha2 0.10.9",
+ "thiserror",
+]
+
+[[package]]
 name = "bincode"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4574,6 +4585,7 @@ name = "xtask"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bflb-isp",
  "clap",
  "embedded-storage-inmemory",
  "esp-idf-part",

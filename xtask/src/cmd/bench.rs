@@ -93,6 +93,12 @@ impl Args {
 }
 
 pub fn run(args: &mut Args) -> Result<()> {
+    if args.board.family != crate::board::Family::Esp {
+        bail!(
+            "bench supports Espressif boards only, not {}",
+            args.board.name
+        );
+    }
     let port = Serial::resolve_port(args.port.as_deref())?;
     let features = features(args.board);
 

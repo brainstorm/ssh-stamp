@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "bflb-isp"
+description = "Flash Bouffalo BL616 boards through the boot ROM's ISP protocol"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+crc32fast = "1.5"
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
+serial2 = "0.2"
+sha2 = "0.10"
+thiserror = "2"
