@@ -39,11 +39,11 @@ jobs:
             # Without a network controller, which only the boards select.
             { name: "rp2350", xtensa: false, no_hil: true },
             # Boards, i.e. full firmware binaries.
-            { name: "esp32c5-devkitc", xtensa: false },
-            { name: "esp32c6-devkitc", xtensa: false, extra_features: "sftp-ota,mem-probe,bench-loopback,ipv6" },
-            { name: "esp32c61-devkitc", xtensa: false },
-            { name: "esp32-s2-saola", xtensa: true },
-            { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack" },
+            { name: "esp32c5-devkitc", xtensa: false, extra_features: "i2c" },
+            { name: "esp32c6-devkitc", xtensa: false, extra_features: "sftp-ota,mem-probe,bench-loopback,ipv6,i2c" },
+            { name: "esp32c61-devkitc", xtensa: false, extra_features: "i2c" },
+            { name: "esp32-s2-saola", xtensa: true, extra_features: "i2c" },
+            { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack,i2c" },
             { name: "w6300-evb-pico2", xtensa: false, hil: false, extra_features: "ipv6" },
             { name: "sipeed-m0s-dock", xtensa: false, hil: false, extra_features: "sftp-ota,ipv6" },
         ]
@@ -94,7 +94,7 @@ jobs:
       # lints every host crate instead, the default set already includes
       # xtask and ssh-stamp-ota.
       - name: Clippy host crates
-        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,dhcp-server,heap,ipv6,mem-probe -- -D warnings
+        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,dhcp-server,heap,i2c,ipv6,mem-probe -- -D warnings
       - name: Format
         run: cargo fmt --all -- --check
       # Fails if a vendored crate drifts from its upstream release beyond the

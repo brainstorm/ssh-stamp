@@ -147,6 +147,8 @@ pub mod errors;
 pub mod handle;
 #[cfg(feature = "heap")]
 pub mod heap;
+#[cfg(feature = "i2c")]
+pub mod i2c;
 pub mod ipv4;
 pub mod json;
 pub mod mem_probe;

@@ -14,7 +14,7 @@
 //! 1. pins erase to `AnyPin` via `$peripherals.GPIO{n}.into()`,
 //! 2. the extra `[pins] can_tx`/`can_rx`/`i2c_sda`/`i2c_scl` keys and the
 //!    `[can_mux]` table, plus the catalog columns built from them,
-//! 3. the `take_can_pins!` and `setup_can_transceiver!` macros.
+//! 3. the `take_can_pins!`, `take_i2c_pins!` and `setup_can_transceiver!` macros.
 //!
 //! Adding a board = add a `boards/{name}.toml` file + a `board-{name}`
 //! feature in `Cargo.toml`. No `.rs` file, no macro editing.
@@ -44,7 +44,12 @@ fn main() -> Result<()> {
     emit::board_trait(&mut out);
     emit::structs(&mut out, &boards)?;
     emit::uart_pins(&mut out, &TARGET, &boards);
-    can_pins(&mut out, &boards);
+    bus_pins(&mut out, &boards, &CAN_PINS, "CAN", |p| {
+        (p.can_tx, p.can_rx)
+    });
+    bus_pins(&mut out, &boards, &I2C_PINS, "I2C", |p| {
+        (p.i2c_sda, p.i2c_scl)
+    });
     setup_can_transceiver(&mut out, &boards);
     emit::select_board(&mut out, &boards);
     write_generated(&out)?;
@@ -137,7 +142,7 @@ fn i2c_cell(pin: Option<u8>, mux_pin: Option<u8>) -> String {
     }
 }
 
-// --- take_can_pins! -----------------------------------------------------
+// --- take_can_pins!, take_i2c_pins! -----------------------------------------------------
 
 const CAN_PINS: MacroShell = MacroShell {
     name: "take_can_pins",
@@ -153,14 +158,37 @@ const CAN_PINS: MacroShell = MacroShell {
 ",
 };
 
-fn can_pins(out: &mut String, boards: &[Board<Esp32>]) {
-    emit::pin_macro(out, &TARGET, &CAN_PINS, boards, |b| -> Pins {
-        match (b.ext.pins.can_tx, b.ext.pins.can_rx) {
-            (Some(tx), Some(rx)) => Ok(vec![Pin(tx), Pin(rx)]),
-            _ => Err(format!(
-                "Board `{}` does not have CAN pins defined. Enable the `can` feature only for boards with CAN support.",
-                b.feature
-            )),
+const I2C_PINS: MacroShell = MacroShell {
+    name: "take_i2c_pins",
+    doc: r"/// Extract I2C GPIO pins from `peripherals`.
+///
+/// Returns `(sda_pin, scl_pin)`. The pin numbers come from `boards/*.toml`.
+/// Only call this macro when the `i2c` feature is enabled.
+///
+/// # Panics
+///
+/// Compile-time error if no board feature is selected, or if the selected
+/// board does not have I2C pins defined.
+",
+};
+
+/// Emits the macro that takes the two pins of an optional bus.
+fn bus_pins(
+    out: &mut String,
+    boards: &[Board<Esp32>],
+    shell: &MacroShell,
+    bus: &str,
+    pins: fn(&ExtraPins) -> (Option<u8>, Option<u8>),
+) {
+    emit::pin_macro(out, &TARGET, shell, boards, |b| -> Pins {
+        if let (Some(first), Some(second)) = pins(&b.ext.pins) {
+            Ok(vec![Pin(first), Pin(second)])
+        } else {
+            Err(format!(
+                "Board `{}` does not have {bus} pins defined. Enable the `{}` feature only for boards with {bus} support.",
+                b.feature,
+                bus.to_lowercase(),
+            ))
         }
     });
 }
@@ -178,9 +206,10 @@ const SETUP_CAN_TRANSCEIVER: MacroShell = MacroShell {
 /// Boards that share their CAN pins with other functions behind an
 /// I2C-controlled mux declare the routing in the `[can_mux]` section of
 /// their TOML (I2C pins plus `[address, value]` register writes); this
-/// macro performs those writes, consuming the I2C peripheral and mux pins
-/// from `peripherals`. Boards without a `[can_mux]` section expand to a
-/// no-op. Only call this macro when the `can` feature is enabled.
+/// macro performs those writes. It only borrows the I2C peripheral and mux
+/// pins, which may be the bus that `take_i2c_pins!` hands out afterwards.
+/// Boards without a `[can_mux]` section expand to a no-op. Only call this
+/// macro when the `can` feature is enabled.
 ///
 /// # Panics
 ///
@@ -194,12 +223,12 @@ const SETUP_CAN_TRANSCEIVER: MacroShell = MacroShell {
 /// rather than using `format!`.
 const CAN_MUX_BRANCH: &str = r#"        {
             let mut i2c = ::esp_hal::i2c::master::I2c::new(
-                $peripherals.I2C0,
+                $peripherals.I2C0.reborrow(),
                 ::esp_hal::i2c::master::Config::default(),
             )
             .expect("I2C init error")
-            .with_sda($peripherals.GPIO{sda})
-            .with_scl($peripherals.GPIO{scl});
+            .with_sda($peripherals.GPIO{sda}.reborrow())
+            .with_scl($peripherals.GPIO{scl}.reborrow());
 {writes}        }
 "#;
 
