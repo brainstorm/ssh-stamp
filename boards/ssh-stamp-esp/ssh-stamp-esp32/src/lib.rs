@@ -37,7 +37,7 @@ pub use can::{BufferedCan, CAN_BUF, EspCanPins, can_task};
 pub use flash::{EspOtaWriter, FlashBuffer, get_flash_n_buffer, init as flash_init};
 pub use hash::EspHmac;
 #[cfg(feature = "i2c")]
-pub use i2c::{BufferedI2c, EspI2cPins, I2C_BUF, i2c_task};
+pub use i2c::{EspI2c, new_i2c};
 pub use network::{EspWifi, accept_requests, dhcp_server, net_up, wifi_up};
 pub use platform::EspPlatform;
 pub use timer::EspTimer;

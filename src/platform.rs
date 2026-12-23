@@ -50,15 +50,13 @@ pub trait PlatformServices {
     #[cfg(feature = "can")]
     fn can(&self) -> &'static Self::Can;
 
-    /// Buffered I2C type this platform provides. The I2C pump task owns
-    /// it for the lifetime of the device, so `'static` is required.
+    /// The I2C bus this platform provides.
     #[cfg(feature = "i2c")]
-    type I2c: crate::i2c::BufferedI2c + 'static;
+    type I2c: embedded_hal_async::i2c::I2c;
 
-    /// Access the platform's buffered I2C master for the SSH `i2c`
-    /// subsystem bridge.
+    /// The I2C bus for the SSH `i2c` subsystem.
     #[cfg(feature = "i2c")]
-    fn i2c(&self) -> &'static Self::I2c;
+    fn i2c(&self) -> &sunset_async::SunsetMutex<Self::I2c>;
 
     /// Persist the full config to non-volatile storage.
     ///

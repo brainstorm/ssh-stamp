@@ -23,31 +23,9 @@ use crate::uart::UART_SIGNAL;
 /// [`ssh_stamp::app::run_app`] / [`ssh_stamp::app::prepare_ap_config`].
 pub struct EspPlatform {
     #[cfg(feature = "can")]
-    can: &'static crate::can::BufferedCan,
+    pub can: &'static crate::can::BufferedCan,
     #[cfg(feature = "i2c")]
-    i2c: &'static crate::i2c::BufferedI2c,
-}
-
-impl EspPlatform {
-    #[must_use]
-    pub fn new(
-        #[cfg(feature = "can")] can: &'static crate::can::BufferedCan,
-        #[cfg(feature = "i2c")] i2c: &'static crate::i2c::BufferedI2c,
-    ) -> Self {
-        Self {
-            #[cfg(feature = "can")]
-            can,
-            #[cfg(feature = "i2c")]
-            i2c,
-        }
-    }
-}
-
-#[cfg(not(any(feature = "can", feature = "i2c")))]
-impl Default for EspPlatform {
-    fn default() -> Self {
-        Self::new()
-    }
+    pub i2c: crate::i2c::EspI2c,
 }
 
 impl PlatformServices for EspPlatform {
@@ -62,11 +40,11 @@ impl PlatformServices for EspPlatform {
     }
 
     #[cfg(feature = "i2c")]
-    type I2c = crate::i2c::BufferedI2c;
+    type I2c = esp_hal::i2c::master::I2c<'static, esp_hal::Async>;
 
     #[cfg(feature = "i2c")]
-    fn i2c(&self) -> &'static Self::I2c {
-        self.i2c
+    fn i2c(&self) -> &crate::i2c::EspI2c {
+        &self.i2c
     }
 
     async fn save_config(&self, config: &SSHStampConfig) -> Result<(), HalError> {

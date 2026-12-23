@@ -55,7 +55,6 @@ pub async fn connection_loop<P: PlatformServices>(
     let mut pty = false;
     let mut transparent = false;
     let mut auth_checked = false;
-    #[cfg(all(feature = "sftp-ota", any(feature = "can", feature = "i2c")))]
     let mut bridge_dispatched = false;
 
     loop {
@@ -72,7 +71,6 @@ pub async fn connection_loop<P: PlatformServices>(
             pty: &mut pty,
             transparent: &mut transparent,
             queues,
-            #[cfg(all(feature = "sftp-ota", any(feature = "can", feature = "i2c")))]
             bridge_dispatched: &mut bridge_dispatched,
         };
 

@@ -4,11 +4,12 @@
 
 //! I2C master tunnelling over SSH.
 //!
-//! Provides the framing layer for the SSH `i2c` subsystem, mirroring the
-//! CAN design in [`can`](crate::can): the protocol (parser + response
-//! encoding) lives here, platform crates only execute the bus operations.
-//! Unlike CAN there is no unsolicited traffic — the device is the bus
-//! master, so everything is request/response.
+//! The SSH `i2c` subsystem: decodes the client's commands, executes them on
+//! any [`embedded_hal_async`] bus and writes the replies back. A port only
+//! provides the bus.
+//!
+//! The device is the bus master, so unlike with CAN there is
+//! no unsolicited traffic: one request, one reply, in order.
 //!
 //! # Wire protocol (ASCII, one command per `\r`/`\n`-terminated line)
 //!
@@ -22,392 +23,369 @@
 //! | `rAALL`      | read `LL` bytes from address `AA`           | the bytes, hex |
 //! | `xAALLDD...` | write `DD...`, repeated-start read `LL`     | the bytes, hex |
 //!
-//! Failed transfers reply `NACK`, `TIMEOUT` or `ERR`; unparseable lines
-//! reply `BADCMD`. Example: `w503A` writes `0x3A` to the device at `0x50`,
-//! `x50021A` reads 2 bytes from register `0x1A` of the same device.
+//! Transfers no device acknowledged reply `NACK`, other failures (timeouts
+//! included) `ERR`; unparseable lines reply `BADCMD`. Example: `w503A` writes
+//! `0x3A` to the device at `0x50`, `x50021A` reads 2 bytes from register
+//! `0x1A` of the same device.
 
 use core::fmt::Write as _;
-use core::future::Future;
+use core::ops::RangeInclusive;
 
-use embassy_futures::select::select;
+use embedded_hal_async::i2c::{Error, ErrorKind, I2c};
 use embedded_io_async::{Read, Write};
 use log::debug;
 
 /// Maximum data bytes in a single read or write transfer.
 pub const I2C_DATA_MAX: usize = 32;
 
-/// First and last 7-bit addresses probed by a bus scan (the reserved
-/// address ranges are skipped, as `i2cdetect` does).
-pub const SCAN_FIRST: u8 = 0x08;
-pub const SCAN_LAST: u8 = 0x77;
+/// 7-bit addresses probed by a bus scan (the reserved address ranges are
+/// skipped, as `i2cdetect` does).
+const SCAN_RANGE: RangeInclusive<u8> = 0x08..=0x77;
 
-/// Longest command line: `x` + 2 addr chars + 2 len chars + 64 data chars.
+/// Highest 7-bit address.
+const ADDR_MAX: u8 = 0x7F;
+
+/// Longest command line: `x` + 2 addr chars + 2 len chars + the data chars.
 const LINE_SZ: usize = 5 + I2C_DATA_MAX * 2;
 
-/// Upper bound for one encoded reply: a full scan finds
-/// `SCAN_LAST - SCAN_FIRST + 1` = 112 addresses at 3 chars each, plus the
-/// line terminator.
-pub const RESPONSE_MAX: usize = 112 * 3 + 2;
+/// The longest reply is a scan finding every address, at 3 chars each, plus
+/// the line terminator.
+const REPLY_MAX: usize = (*SCAN_RANGE.end() - *SCAN_RANGE.start() + 1) as usize * 3 + 2;
 
-/// Platform-agnostic buffered I2C master bridge.
-///
-/// Pumps protocol bytes between the SSH channel and the target I2C
-/// peripheral. Every platform provides a concrete type implementing this
-/// trait (ESP32: `ssh_stamp_esp32::BufferedI2c`).
-pub trait BufferedI2c: Sync {
-    fn read(&self, buf: &mut [u8]) -> impl Future<Output = usize>;
-    fn write(&self, buf: &[u8]) -> impl Future<Output = ()>;
+type Data = heapless::Vec<u8, I2C_DATA_MAX>;
+type Reply = heapless::String<REPLY_MAX>;
 
-    /// Start-of-session hook: drop half-parsed command state left by a
-    /// previous session and discard any stale buffered replies.
-    fn reset_protocol(&self);
-}
-
-/// A decoded host command, ready for the platform to execute on the bus.
+/// A decoded command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum I2cRequest {
-    /// Probe `SCAN_FIRST..=SCAN_LAST` and report responding addresses.
+enum Request {
+    /// Probe [`SCAN_RANGE`] and report the responding addresses.
     Scan,
     /// Write `data` to `addr`.
-    Write {
-        addr: u8,
-        data: heapless::Vec<u8, I2C_DATA_MAX>,
-    },
+    Write { addr: u8, data: Data },
     /// Read `len` bytes from `addr`.
-    Read { addr: u8, len: u8 },
+    Read { addr: u8, len: usize },
     /// Write `data` to `addr`, then read `len` bytes with a repeated start.
-    WriteRead {
-        addr: u8,
-        data: heapless::Vec<u8, I2C_DATA_MAX>,
-        len: u8,
-    },
-    /// The line did not parse; reply [`I2cResponse::BadCommand`].
-    Malformed,
+    WriteRead { addr: u8, data: Data, len: usize },
 }
 
-/// Outcome of executing an [`I2cRequest`], encoded by [`encode_response`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum I2cResponse {
-    /// Write completed.
-    Ok,
-    /// Bytes returned by a read or write-read.
-    Data(heapless::Vec<u8, I2C_DATA_MAX>),
-    /// Addresses that acknowledged during a scan.
-    Scan(heapless::Vec<u8, 112>),
-    /// The device did not acknowledge.
-    Nack,
-    /// The transfer timed out.
-    Timeout,
-    /// Any other bus error.
-    Error,
-    /// The command line did not parse.
-    BadCommand,
-}
+/// A line without a valid command on it.
+struct BadCommand;
 
-/// Encode `resp` as one protocol line. Returns the number of bytes
-/// written; `buf` must hold at least [`RESPONSE_MAX`] bytes.
-pub fn encode_response(resp: &I2cResponse, buf: &mut [u8]) -> usize {
-    let mut s = heapless::String::<RESPONSE_MAX>::new();
-    match resp {
-        I2cResponse::Ok => {
-            let _ = s.push_str("OK");
-        }
-        I2cResponse::Data(data) => {
-            for &b in data {
-                let _ = write!(s, "{b:02X}");
-            }
-        }
-        I2cResponse::Scan(addrs) => {
-            for (i, &a) in addrs.iter().enumerate() {
-                if i > 0 {
-                    let _ = s.push(' ');
-                }
-                let _ = write!(s, "{a:02X}");
-            }
-        }
-        I2cResponse::Nack => {
-            let _ = s.push_str("NACK");
-        }
-        I2cResponse::Timeout => {
-            let _ = s.push_str("TIMEOUT");
-        }
-        I2cResponse::Error => {
-            let _ = s.push_str("ERR");
-        }
-        I2cResponse::BadCommand => {
-            let _ = s.push_str("BADCMD");
-        }
-    }
-    let _ = s.push_str("\r\n");
-    let len = s.len().min(buf.len());
-    buf[..len].copy_from_slice(&s.as_bytes()[..len]);
-    len
-}
-
-/// Byte-stream front end for the SSH `i2c` subsystem: accumulates
-/// `\r`/`\n`-terminated lines (SSH reads arrive fragmented) and decodes
-/// them into [`I2cRequest`]s.
-pub struct I2cParser {
+/// Splits the byte stream into `\r`/`\n`-terminated lines (SSH reads arrive
+/// fragmented).
+#[derive(Default)]
+struct Lines {
     line: heapless::Vec<u8, LINE_SZ>,
-    /// The current line overflowed [`LINE_SZ`]; report it as malformed at
-    /// the next terminator instead of decoding a truncated command.
+    /// The current line does not fit. It decodes to nothing at the next
+    /// terminator rather than to a truncated, different command.
     overflow: bool,
 }
 
-impl I2cParser {
-    #[must_use]
-    pub fn new() -> Self {
-        I2cParser {
-            line: heapless::Vec::new(),
-            overflow: false,
-        }
-    }
-
-    /// Drop any half-accumulated command line.
-    pub fn reset(&mut self) {
-        self.line.clear();
-        self.overflow = false;
-    }
-
-    /// Consume one host byte, returning a request once a line is complete.
-    pub fn feed(&mut self, byte: u8) -> Option<I2cRequest> {
+impl Lines {
+    /// Consumes one byte, returning the request once a non-empty line is
+    /// complete.
+    fn feed(&mut self, byte: u8) -> Option<Result<Request, BadCommand>> {
         if byte != b'\r' && byte != b'\n' {
-            if self.line.push(byte).is_err() {
-                self.overflow = true;
-            }
+            self.overflow |= self.line.push(byte).is_err();
             return None;
         }
-        let request = if self.overflow {
-            Some(I2cRequest::Malformed)
-        } else if self.line.is_empty() {
+        let Self { line, overflow } = core::mem::take(self);
+        let (&command, args) = line.split_first()?;
+        let request = if overflow {
             None
         } else {
-            Some(decode_line(&self.line))
+            decode(command, args)
         };
-        self.reset();
-        request
+        Some(request.ok_or(BadCommand))
     }
 }
 
-impl Default for I2cParser {
-    fn default() -> Self {
-        Self::new()
+/// Decodes a command and its hex arguments.
+fn decode(command: u8, args: &[u8]) -> Option<Request> {
+    let mut bytes = [0u8; LINE_SZ / 2];
+    let bytes = bytes.get_mut(..args.len() / 2)?;
+    // Also rejects an odd number of digits.
+    hex::decode_to_slice(args, bytes).ok()?;
+
+    let read_len = |len: u8| Some(usize::from(len)).filter(|len| (1..=I2C_DATA_MAX).contains(len));
+    match (command, &*bytes) {
+        (b's', []) => Some(Request::Scan),
+        (b'w', &[addr @ ..=ADDR_MAX, ref data @ ..]) if !data.is_empty() => Some(Request::Write {
+            addr,
+            data: Data::from_slice(data).ok()?,
+        }),
+        (b'r', &[addr @ ..=ADDR_MAX, len]) => Some(Request::Read {
+            addr,
+            len: read_len(len)?,
+        }),
+        (b'x', &[addr @ ..=ADDR_MAX, len, ref data @ ..]) if !data.is_empty() => {
+            Some(Request::WriteRead {
+                addr,
+                data: Data::from_slice(data).ok()?,
+                len: read_len(len)?,
+            })
+        }
+        _ => None,
     }
 }
 
-/// Decode one complete command line. `line` is never empty: [`I2cParser::feed`]
-/// only calls this once a terminator arrives with bytes accumulated.
-///
-/// Every offset past the first byte goes through `get`, not indexing: a host
-/// is free to send a truncated line (`w`, `x50`), and a panic here would take
-/// the whole device down with it.
-fn decode_line(line: &[u8]) -> I2cRequest {
-    match line[0] {
-        b's' if line.len() == 1 => I2cRequest::Scan,
-        b'w' => match (hex_byte(line, 1), line.get(3..).and_then(hex_data)) {
-            (Some(addr), Some(data)) if addr <= 0x7F && !data.is_empty() => {
-                I2cRequest::Write { addr, data }
+/// Executes `request` on the bus, adding what it returns to `reply`.
+async fn execute<B: I2c>(
+    bus: &mut B,
+    request: &Request,
+    reply: &mut Reply,
+) -> Result<(), B::Error> {
+    let mut buf = [0u8; I2C_DATA_MAX];
+    let read = match request {
+        Request::Scan => {
+            for addr in SCAN_RANGE {
+                // A 1-byte read: some drivers reject zero-length transfers,
+                // and a read is the least intrusive probe for most devices.
+                if bus.read(addr, &mut buf[..1]).await.is_ok() {
+                    let separator = if reply.is_empty() { "" } else { " " };
+                    let _ = write!(reply, "{separator}{addr:02X}");
+                }
             }
-            _ => I2cRequest::Malformed,
-        },
-        b'r' if line.len() == 5 => match (hex_byte(line, 1), hex_byte(line, 3)) {
-            (Some(addr), Some(len))
-                if addr <= 0x7F && len >= 1 && usize::from(len) <= I2C_DATA_MAX =>
-            {
-                I2cRequest::Read { addr, len }
-            }
-            _ => I2cRequest::Malformed,
-        },
-        b'x' => match (
-            hex_byte(line, 1),
-            hex_byte(line, 3),
-            line.get(5..).and_then(hex_data),
-        ) {
-            (Some(addr), Some(len), Some(data))
-                if addr <= 0x7F
-                    && len >= 1
-                    && usize::from(len) <= I2C_DATA_MAX
-                    && !data.is_empty() =>
-            {
-                I2cRequest::WriteRead { addr, data, len }
-            }
-            _ => I2cRequest::Malformed,
-        },
-        _ => I2cRequest::Malformed,
+            return Ok(());
+        }
+        Request::Write { addr, data } => {
+            bus.write(*addr, data).await?;
+            let _ = reply.push_str("OK");
+            return Ok(());
+        }
+        Request::Read { addr, len } => {
+            bus.read(*addr, &mut buf[..*len]).await?;
+            &buf[..*len]
+        }
+        Request::WriteRead { addr, data, len } => {
+            bus.write_read(*addr, data, &mut buf[..*len]).await?;
+            &buf[..*len]
+        }
+    };
+    for byte in read {
+        let _ = write!(reply, "{byte:02X}");
     }
-}
-
-/// Parse the two hex chars at `line[at..at + 2]`.
-fn hex_byte(line: &[u8], at: usize) -> Option<u8> {
-    let s = line.get(at..at + 2)?;
-    let s = core::str::from_utf8(s).ok()?;
-    u8::from_str_radix(s, 16).ok()
-}
-
-/// Parse an even run of hex chars into bytes. A trailing half-byte leaves a
-/// remainder, which is what rejects an odd-length run.
-fn hex_data(chars: &[u8]) -> Option<heapless::Vec<u8, I2C_DATA_MAX>> {
-    let (pairs, rest) = chars.as_chunks::<2>();
-    if !rest.is_empty() {
-        return None;
-    }
-    let mut data = heapless::Vec::new();
-    for pair in pairs {
-        let s = core::str::from_utf8(pair).ok()?;
-        data.push(u8::from_str_radix(s, 16).ok()?).ok()?;
-    }
-    Some(data)
-}
-
-/// Forwards an incoming SSH I2C channel to/from the local I2C bus, until
-/// the connection drops.
-///
-/// # Errors
-/// Returns an error if the SSH connection fails.
-pub async fn i2c_bridge<I: BufferedI2c + ?Sized>(
-    chan_read: impl Read<Error = sunset::Error>,
-    chan_write: impl Write<Error = sunset::Error>,
-    i2c: &I,
-) -> Result<(), sunset::Error> {
-    debug!("Starting I2C <--> SSH bridge");
-    i2c.reset_protocol();
-    select(i2c_to_ssh(i2c, chan_write), ssh_to_i2c(chan_read, i2c)).await;
-    debug!("Stopping I2C <--> SSH bridge");
     Ok(())
 }
 
-async fn i2c_to_ssh<I: BufferedI2c + ?Sized>(
-    i2c_buf: &I,
-    mut chan_write: impl Write<Error = sunset::Error>,
-) -> Result<(), sunset::Error> {
-    let mut ssh_tx_buf = [0u8; 128];
-    loop {
-        let n = i2c_buf.read(&mut ssh_tx_buf).await;
-        chan_write.write_all(&ssh_tx_buf[..n]).await?;
-    }
-}
-
-async fn ssh_to_i2c<I: BufferedI2c + ?Sized>(
+/// Serves an SSH `i2c` channel on `bus` until the client closes it.
+///
+/// # Errors
+/// Returns an error if the SSH connection fails.
+pub async fn i2c_bridge(
     mut chan_read: impl Read<Error = sunset::Error>,
-    i2c_buf: &I,
+    mut chan_write: impl Write<Error = sunset::Error>,
+    bus: &mut impl I2c,
 ) -> Result<(), sunset::Error> {
-    let mut i2c_rx_buf = [0u8; 64];
+    let mut lines = Lines::default();
+    let mut chunk = [0u8; 64];
     loop {
-        let n = chan_read.read(&mut i2c_rx_buf).await?;
+        let n = chan_read.read(&mut chunk).await?;
         if n == 0 {
-            return Err(sunset::Error::ChannelEOF);
+            debug!("I2C channel closed");
+            return Ok(());
         }
-        i2c_buf.write(&i2c_rx_buf[..n]).await;
+        for &byte in &chunk[..n] {
+            let Some(request) = lines.feed(byte) else {
+                continue;
+            };
+            let mut reply = Reply::new();
+            match request {
+                Ok(request) => {
+                    if let Err(e) = execute(bus, &request, &mut reply).await {
+                        debug!("I2C {request:?} failed: {e:?}");
+                        let _ = reply.push_str(match e.kind() {
+                            ErrorKind::NoAcknowledge(_) => "NACK",
+                            _ => "ERR",
+                        });
+                    }
+                }
+                Err(BadCommand) => {
+                    let _ = reply.push_str("BADCMD");
+                }
+            }
+            let _ = reply.push_str("\r\n");
+            chan_write.write_all(reply.as_bytes()).await?;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::future::{Future, ready};
+    use embedded_hal_async::i2c::{ErrorType, NoAcknowledgeSource, Operation};
+    use std::string::String;
+    use std::vec::Vec;
 
-    /// Feed a whole command line, terminator included, to a fresh parser.
-    fn parse(line: &str) -> Option<I2cRequest> {
-        let mut parser = I2cParser::new();
-        let mut request = None;
-        for byte in line.bytes().chain(core::iter::once(b'\n')) {
-            request = parser.feed(byte).or(request);
+    /// A bus whose devices store what is written and read back `0xA0`,
+    /// `0xA1`, and so on.
+    struct Bus {
+        devices: RangeInclusive<u8>,
+        written: Vec<u8>,
+        error: ErrorKind,
+    }
+
+    impl ErrorType for Bus {
+        type Error = ErrorKind;
+    }
+
+    impl I2c for Bus {
+        fn transaction(
+            &mut self,
+            address: u8,
+            operations: &mut [Operation<'_>],
+        ) -> impl Future<Output = Result<(), ErrorKind>> {
+            if !self.devices.contains(&address) {
+                return ready(Err(self.error));
+            }
+            for operation in operations {
+                match operation {
+                    Operation::Write(data) => self.written.extend_from_slice(data),
+                    Operation::Read(buf) => {
+                        for (byte, value) in buf.iter_mut().zip(0xA0..) {
+                            *byte = value;
+                        }
+                    }
+                }
+            }
+            ready(Ok(()))
         }
-        request
     }
 
-    fn data(bytes: &[u8]) -> heapless::Vec<u8, I2C_DATA_MAX> {
-        heapless::Vec::from_slice(bytes).unwrap()
+    /// A client that sends `self.0`, a few bytes at a time, and then EOF.
+    struct Client<'a>(&'a [u8]);
+
+    impl embedded_io_async::ErrorType for Client<'_> {
+        type Error = sunset::Error;
+    }
+
+    impl Read for Client<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> impl Future<Output = Result<usize, sunset::Error>> {
+            let n = self.0.len().min(buf.len()).min(3);
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            ready(Ok(n))
+        }
+    }
+
+    /// What the client receives.
+    struct Replies<'a>(&'a mut Vec<u8>);
+
+    impl embedded_io_async::ErrorType for Replies<'_> {
+        type Error = sunset::Error;
+    }
+
+    impl Write for Replies<'_> {
+        fn write(&mut self, buf: &[u8]) -> impl Future<Output = Result<usize, sunset::Error>> {
+            self.0.extend_from_slice(buf);
+            ready(Ok(buf.len()))
+        }
+
+        fn flush(&mut self) -> impl Future<Output = Result<(), sunset::Error>> {
+            ready(Ok(()))
+        }
+    }
+
+    fn bus(devices: RangeInclusive<u8>) -> Bus {
+        Bus {
+            devices,
+            written: Vec::new(),
+            error: ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address),
+        }
+    }
+
+    /// Runs a session and returns everything the client received.
+    fn session(bus: &mut Bus, input: &str) -> String {
+        let mut replies = Vec::new();
+        let result = embassy_futures::block_on(i2c_bridge(
+            Client(input.as_bytes()),
+            Replies(&mut replies),
+            bus,
+        ));
+        assert!(result.is_ok());
+        String::from_utf8(replies).unwrap()
     }
 
     #[test]
-    fn decodes_the_documented_commands() {
-        assert_eq!(parse("s"), Some(I2cRequest::Scan));
-        assert_eq!(
-            parse("w503A"),
-            Some(I2cRequest::Write {
-                addr: 0x50,
-                data: data(&[0x3A]),
-            })
-        );
-        assert_eq!(
-            parse("r5002"),
-            Some(I2cRequest::Read { addr: 0x50, len: 2 })
-        );
-        assert_eq!(
-            parse("x50021A"),
-            Some(I2cRequest::WriteRead {
-                addr: 0x50,
-                data: data(&[0x1A]),
-                len: 2,
-            })
-        );
+    fn executes_the_documented_commands() {
+        let mut bus = bus(0x50..=0x51);
+        assert_eq!(session(&mut bus, "s\n"), "50 51\r\n");
+        assert_eq!(session(&mut bus, "r5002\n"), "A0A1\r\n");
+        assert_eq!(bus.written, b"");
+        assert_eq!(session(&mut bus, "w503A\n"), "OK\r\n");
+        assert_eq!(session(&mut bus, "x50021a\n"), "A0A1\r\n");
+        assert_eq!(bus.written, [0x3A, 0x1A]);
     }
 
-    /// A truncated line used to index past the end of the buffer, panicking
-    /// the whole device on a one-character command.
+    /// `\r\n` ends one line, and commands sent together are all answered,
+    /// even when the client closes its side right after them.
     #[test]
-    fn truncated_lines_are_malformed_not_a_panic() {
+    fn answers_every_command_in_order() {
+        let mut bus = bus(0x50..=0x50);
+        let replies = session(&mut bus, "\r\n\nr5001\r\nzz\r\nw5000\n");
+        assert_eq!(replies, "A0\r\nBADCMD\r\nOK\r\n");
+    }
+
+    #[test]
+    fn reports_failed_transfers() {
+        let mut bus = bus(0x50..=0x50);
+        assert_eq!(session(&mut bus, "r2001\nw2001\n"), "NACK\r\nNACK\r\n");
+        bus.error = ErrorKind::Other;
+        assert_eq!(session(&mut bus, "r2001\n"), "ERR\r\n");
+    }
+
+    #[test]
+    fn rejects_invalid_lines() {
+        let too_much_data = std::format!("w50{}", "AB".repeat(I2C_DATA_MAX + 1));
+        // Longer than the line buffer: must not run as a truncated command.
+        let too_long = std::format!("w50{}", "AB".repeat(I2C_DATA_MAX + 8));
         for line in [
-            "w", "w5", "w50", "x", "x5", "x50", "x500", "x5002", "r", "r50",
+            // Truncated.
+            "w",
+            "w5",
+            "w50",
+            "x",
+            "x5",
+            "x50",
+            "x500",
+            "x5002",
+            "r",
+            "r50",
+            // 8-bit address, odd digits, not hex.
+            "w8000",
+            "w50ABC",
+            "w50+1",
+            "w50é",
+            // Lengths outside 1..=I2C_DATA_MAX.
+            "r5000",
+            "r5021",
+            "x500001",
+            "x502101",
+            // Unknown command, unexpected arguments.
+            "zzz",
+            "s0",
+            "s00",
+            "r500200",
+            &too_much_data,
+            &too_long,
         ] {
-            assert_eq!(
-                parse(line),
-                Some(I2cRequest::Malformed),
-                "expected `{line}` to be rejected"
-            );
+            let mut bus = bus(0x00..=0xFF);
+            let input = std::format!("{line}\n");
+            assert_eq!(session(&mut bus, &input), "BADCMD\r\n", "{line}");
+            assert_eq!(bus.written, b"", "{line}");
         }
     }
 
     #[test]
-    fn rejects_out_of_range_values() {
-        // 8-bit address, odd hex run, and a read longer than the buffer.
-        assert_eq!(parse("w8000"), Some(I2cRequest::Malformed));
-        assert_eq!(parse("w50ABC"), Some(I2cRequest::Malformed));
-        assert_eq!(parse("r5099"), Some(I2cRequest::Malformed));
-        assert_eq!(parse("r5000"), Some(I2cRequest::Malformed));
-        assert_eq!(parse("zzz"), Some(I2cRequest::Malformed));
-        // `s` takes no arguments.
-        assert_eq!(parse("s0"), Some(I2cRequest::Malformed));
-    }
+    fn the_longest_transfer_and_scan_fit() {
+        let mut bus = bus(0x00..=0xFF);
+        let line = std::format!("x5020{}\n", "AB".repeat(I2C_DATA_MAX));
+        assert_eq!(session(&mut bus, &line).len(), I2C_DATA_MAX * 2 + 2);
+        assert_eq!(bus.written.len(), I2C_DATA_MAX);
 
-    #[test]
-    fn empty_lines_yield_nothing() {
-        assert_eq!(parse(""), None);
-        let mut parser = I2cParser::new();
-        assert_eq!(parser.feed(b'\r'), None);
-        assert_eq!(parser.feed(b'\n'), None);
-    }
-
-    /// Overflowing the line buffer must report one malformed command at the
-    /// next terminator, never a truncated (and silently different) transfer.
-    #[test]
-    fn overlong_lines_are_malformed() {
-        let line = "w50".to_string() + &"AB".repeat(I2C_DATA_MAX + 8);
-        assert_eq!(parse(&line), Some(I2cRequest::Malformed));
-    }
-
-    #[test]
-    fn a_full_scan_reply_fits_the_response_buffer() {
-        let addrs: heapless::Vec<u8, 112> = (SCAN_FIRST..=SCAN_LAST).collect();
-        let mut buf = [0u8; RESPONSE_MAX];
-        let len = encode_response(&I2cResponse::Scan(addrs), &mut buf);
-        assert!(len < RESPONSE_MAX, "scan reply truncated at {len} bytes");
-        assert!(buf[..len].ends_with(b"77\r\n"));
-    }
-
-    #[test]
-    fn encodes_the_status_replies() {
-        let mut buf = [0u8; RESPONSE_MAX];
-        for (resp, expected) in [
-            (I2cResponse::Ok, &b"OK\r\n"[..]),
-            (I2cResponse::Nack, b"NACK\r\n"),
-            (I2cResponse::Timeout, b"TIMEOUT\r\n"),
-            (I2cResponse::Error, b"ERR\r\n"),
-            (I2cResponse::BadCommand, b"BADCMD\r\n"),
-            (I2cResponse::Data(data(&[0x0F, 0xA0])), b"0FA0\r\n"),
-        ] {
-            let len = encode_response(&resp, &mut buf);
-            assert_eq!(&buf[..len], expected);
-        }
+        let scan = session(&mut bus, "s\n");
+        assert_eq!(scan.split_whitespace().count(), 112);
+        assert!(scan.ends_with(" 77\r\n"));
     }
 }
