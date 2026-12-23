@@ -184,6 +184,14 @@ pub mod env_parser {
         let bits: u8 = value.trim().parse().ok()?;
         matches!(bits, 1 | 2).then_some(bits)
     }
+
+    /// Parses a CAN bitrate in bit/s, accepting 125000, 250000, 500000 or
+    /// 1000000.
+    #[must_use]
+    pub fn parse_can_bitrate(value: &str) -> Option<ssh_stamp_hal::CanBitrate> {
+        let bps: u32 = value.trim().parse().ok()?;
+        bps.try_into().ok()
+    }
 }
 
 #[derive(Debug)]
@@ -531,6 +539,10 @@ pub async fn session_env(
             "SSH_STAMP_UART_STOP_BITS" => {
                 uart_env(UartParam::StopBits, a, config, ctx).await?;
             }
+            #[cfg(feature = "can")]
+            "SSH_STAMP_CAN_BITRATE" => {
+                can_bitrate_env(a, config, ctx).await?;
+            }
             "SSH_STAMP_TRANSPARENT" => {
                 transparent_env(a, ctx)?;
             }
@@ -872,6 +884,38 @@ pub async fn uart_env(
         *ctx.needs_reset = true;
     } else {
         warn!("{} must be {}", param.env_name(), param.accepted());
+        a.fail()?;
+    }
+    Ok(())
+}
+
+/// Handles the `SSH_STAMP_CAN_BITRATE` environment variable request.
+///
+/// The CAN controller is configured once at boot, so a change is applied like
+/// the UART settings: persisted, then live after the reset.
+///
+/// # Errors
+/// Returns an error if SSH protocol operations fail.
+#[cfg(feature = "can")]
+pub async fn can_bitrate_env(
+    a: sunset::event::ServEnvironmentRequest<'_, '_>,
+    config: &SunsetMutex<SSHStampConfig>,
+    ctx: &mut EventContext<'_>,
+) -> Result<(), sunset::Error> {
+    let mut config_guard = config.lock().await;
+    if !(*ctx.auth_checked || config_guard.first_login) {
+        warn!("SSH_STAMP_CAN_BITRATE env received but not authenticated; rejecting");
+        return a.fail();
+    }
+
+    if let Some(bitrate) = env_parser::parse_can_bitrate(a.value()?) {
+        debug!("Set CAN bitrate from ENV: {bitrate:?}");
+        config_guard.can_bitrate = bitrate;
+        a.succeed()?;
+        *ctx.config_changed = true;
+        *ctx.needs_reset = true;
+    } else {
+        warn!("SSH_STAMP_CAN_BITRATE must be 125000, 250000, 500000 or 1000000");
         a.fail()?;
     }
     Ok(())

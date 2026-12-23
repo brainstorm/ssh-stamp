@@ -14,6 +14,7 @@ use log::{debug, error};
 use sunset::error::Error as SunsetError;
 
 use crate::config::{SSHStampConfig, UartPins};
+use ssh_stamp_hal::CanBitrate;
 
 use sunset::sshwire::{self, OwnOrBorrow};
 use sunset_sshwire_derive::{SSHDecode, SSHEncode};
@@ -35,6 +36,45 @@ struct FlashConfig<'a> {
 
 impl FlashConfig<'_> {
     const BUF_SIZE: usize = 460; // Must be enough to hold the whole config
+}
+
+/// CAN settings, stored right after [`FlashConfig`].
+///
+/// A separate record because released firmware refuses to boot on a
+/// `FlashConfig` version it does not know: this way configs written before it
+/// existed still load, and older firmware (say, after an OTA rollback) reads
+/// newer ones and ignores the trailing bytes.
+#[derive(SSHEncode, SSHDecode)]
+struct CanRecord {
+    bitrate: u32,
+    /// sha256 of the `FlashConfig` hash and the bitrate. Tells the record from
+    /// the erased or stale bytes that follow a config written without one.
+    hash: [u8; 32],
+}
+
+impl CanRecord {
+    fn new(bitrate: u32, config_hash: &[u8; 32]) -> Self {
+        let mut h = ssh_key::sha2::Sha256::new();
+        h.update(config_hash);
+        h.update(bitrate.to_be_bytes());
+        Self {
+            bitrate,
+            hash: h.finalize().into(),
+        }
+    }
+
+    /// Reads the bitrate from the bytes after a `FlashConfig`, falling back
+    /// to the default when there is no valid record.
+    fn read(buf: &[u8], config_hash: &[u8; 32]) -> CanBitrate {
+        let Ok((record, _used)) = sshwire::read_ssh::<Self>(buf, None) else {
+            return CanBitrate::default();
+        };
+        if record.hash != Self::new(record.bitrate, config_hash).hash {
+            debug!("No stored CAN settings, using the defaults");
+            return CanBitrate::default();
+        }
+        CanBitrate::try_from(record.bitrate).unwrap_or_default()
+    }
 }
 
 fn config_hash(config: &SSHStampConfig) -> Result<[u8; 32], SunsetError> {
@@ -149,7 +189,7 @@ where
 
     // Undecodable bytes mean no config has been written yet (or the region is
     // erased). This is the only path allowed to fall through to create().
-    let Ok((flash_config, _used)) = sshwire::read_ssh::<FlashConfig>(buf, None) else {
+    let Ok((flash_config, used)) = sshwire::read_ssh::<FlashConfig>(buf, None) else {
         return Err(LoadError::Absent);
     };
 
@@ -159,7 +199,7 @@ where
     }
 
     // OwnOrBorrow::Own is the only variant that can be decoded from bytes
-    let OwnOrBorrow::Own(config) = flash_config.config else {
+    let OwnOrBorrow::Own(mut config) = flash_config.config else {
         return Err(LoadError::Invalid(SunsetError::msg(
             "unexpected borrowed config",
         )));
@@ -170,6 +210,8 @@ where
     if calc_hash != flash_config.hash {
         return Err(LoadError::Invalid(SunsetError::msg("bad config hash")));
     }
+
+    config.can_bitrate = CanRecord::read(&buf[used..], &calc_hash);
 
     Ok(config)
 }
@@ -206,7 +248,9 @@ where
 
     // NB: do not hex_dump `buf` (or the hash) here — the serialized config
     // begins with the Ed25519 host private key and contains the WiFi passwords.
-    let l = sshwire::write_ssh(buf, &sc)?;
+    let mut l = sshwire::write_ssh(buf, &sc)?;
+    let can = CanRecord::new(config.can_bitrate.bps(), &sc.hash);
+    l += sshwire::write_ssh(&mut buf[l..], &can)?;
 
     debug!("Erasing flash");
 
@@ -388,7 +432,7 @@ mod tests {
 
     /// Length of the encoded `FlashConfig` for `config`, so tests can poke at
     /// the trailing hash without guessing where it lands.
-    fn encoded_len(config: &SSHStampConfig) -> usize {
+    fn config_len(config: &SSHStampConfig) -> usize {
         let sc = FlashConfig {
             version: SSHStampConfig::CURRENT_VERSION,
             config: OwnOrBorrow::Borrow(config),
@@ -396,6 +440,52 @@ mod tests {
         };
         let mut probe = [0u8; CONFIG_AREA_SIZE];
         sshwire::write_ssh(&mut probe, &sc).unwrap()
+    }
+
+    /// Length of everything `save` writes: the `FlashConfig` and `CanRecord`.
+    fn saved_len(config: &SSHStampConfig) -> usize {
+        let can = CanRecord::new(0, &[0; 32]);
+        let mut probe = [0u8; CONFIG_AREA_SIZE];
+        config_len(config) + sshwire::write_ssh(&mut probe, &can).unwrap()
+    }
+
+    #[test]
+    fn can_bitrate_round_trip() {
+        for bps in [125_000, 250_000, 500_000, 1_000_000] {
+            let mut config = test_config();
+            config.can_bitrate = CanBitrate::try_from(bps).unwrap();
+            assert_eq!(config.can_bitrate.bps(), bps);
+            round_trip(&config);
+        }
+    }
+
+    /// Flash written before `CanRecord` existed has erased or stale bytes
+    /// after the config. It must keep loading, with the default bitrate.
+    #[test]
+    fn config_without_can_record_loads_with_the_default_bitrate() {
+        for fill in [0xFF, 0x00, STALE] {
+            let mut flash = MockFlash::erased();
+            let mut buf = [0u8; CONFIG_AREA_SIZE];
+            let mut config = test_config();
+            config.can_bitrate = CanBitrate::K125;
+            save(&mut flash, &mut buf, &config).unwrap();
+
+            let end = CONFIG_OFFSET + config_len(&config);
+            flash.cells[end..CONFIG_OFFSET + CONFIG_AREA_SIZE].fill(fill);
+
+            config.can_bitrate = CanBitrate::default();
+            assert_eq!(load(&mut flash, &mut buf).unwrap(), config);
+        }
+    }
+
+    /// A record left behind by a different config must not be picked up.
+    #[test]
+    fn can_record_of_another_config_is_ignored() {
+        let record = CanRecord::new(125_000, &[1; 32]);
+        let mut buf = [0u8; 64];
+        sshwire::write_ssh(&mut buf, &record).unwrap();
+        assert_eq!(CanRecord::read(&buf, &[1; 32]), CanBitrate::K125);
+        assert_eq!(CanRecord::read(&buf, &[2; 32]), CanBitrate::default());
     }
 
     /// Blank flash must still mint a config: classifying an erased region as
@@ -442,8 +532,8 @@ mod tests {
         let mut buf = [0u8; CONFIG_AREA_SIZE];
         let config = load_or_create(&mut flash, &mut buf, MAC, pins()).unwrap();
 
-        // The sha256 occupies the last CONFIG_HASH_SIZE bytes of the record.
-        let hash_start = CONFIG_OFFSET + encoded_len(&config) - CONFIG_HASH_SIZE;
+        // The sha256 occupies the last CONFIG_HASH_SIZE bytes of the config.
+        let hash_start = CONFIG_OFFSET + config_len(&config) - CONFIG_HASH_SIZE;
         flash.cells[hash_start] ^= 0xFF;
         let before = flash.cells.clone();
 
@@ -465,7 +555,7 @@ mod tests {
 
         save(&mut flash, &mut buf, &config).unwrap();
 
-        let written = encoded_len(&config).next_multiple_of(WRITE_GRANULARITY);
+        let written = saved_len(&config).next_multiple_of(WRITE_GRANULARITY);
         assert!(
             flash.config_area()[written..].iter().all(|&b| b == 0xFF),
             "bytes past the encoded config were written to flash"

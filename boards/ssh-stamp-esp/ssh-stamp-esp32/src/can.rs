@@ -21,14 +21,11 @@ use esp_hal::twai::{self, EspTwaiFrame, ExtendedId, StandardId, TwaiMode};
 use log::warn;
 use portable_atomic::{AtomicBool, AtomicUsize, Ordering};
 use ssh_stamp::can::{CanAction, CanId, CanParser, ENCODED_FRAME_MAX, encode_frame};
+use ssh_stamp_hal::CanBitrate;
 use static_cell::StaticCell;
 
 const INWARD_BUF_SZ: usize = 512;
 const OUTWARD_BUF_SZ: usize = 256;
-
-/// Bus bitrate in bit/s. Keep in sync with the `BaudRate` passed to the
-/// TWAI driver in [`can_task`]; also reported to GVRET clients.
-const CAN_BITRATE: u32 = 500_000;
 
 /// TWAI operating mode.
 ///
@@ -49,10 +46,28 @@ const TWAI_MODE: TwaiMode = TwaiMode::Normal;
 /// retransmissions instead of retrying forever. In `Normal` mode the
 /// timeout is generous so arbitration on a busy but healthy bus never
 /// drops frames; with `can-no-ack` any wait at all means a bus fault.
+///
+/// Counted in bit times, since a frame (up to about 160 bits) takes longer on
+/// a slower bus: 1 ms and 10 ms at 500 kbit/s.
 #[cfg(feature = "can-no-ack")]
-const TX_TIMEOUT: Duration = Duration::from_millis(1);
+const TX_TIMEOUT_BITS: u64 = 500;
 #[cfg(not(feature = "can-no-ack"))]
-const TX_TIMEOUT: Duration = Duration::from_millis(10);
+const TX_TIMEOUT_BITS: u64 = 5_000;
+
+/// [`TX_TIMEOUT_BITS`] as a duration at `bitrate`.
+fn tx_timeout(bitrate: CanBitrate) -> Duration {
+    Duration::from_micros(TX_TIMEOUT_BITS * 1_000_000 / u64::from(bitrate.bps()))
+}
+
+/// The TWAI timing preset for `bitrate`.
+const fn twai_baud_rate(bitrate: CanBitrate) -> twai::BaudRate {
+    match bitrate {
+        CanBitrate::K125 => twai::BaudRate::B125K,
+        CanBitrate::K250 => twai::BaudRate::B250K,
+        CanBitrate::K500 => twai::BaudRate::B500K,
+        CanBitrate::M1 => twai::BaudRate::B1000K,
+    }
+}
 
 /// Bidirectional pipe buffer between the TWAI peripheral and the SSH
 /// `can` subsystem bridge. Traffic in both pipes is framed by the codec
@@ -82,6 +97,7 @@ impl BufferedCan {
     }
 
     /// Transfer frames between the TWAI hardware and internal buffers.
+    /// `bitrate` is the one `twai` runs at.
     ///
     /// This should be awaited from an Embassy task run in an `InterruptExecutor`
     /// for lower latency.
@@ -90,7 +106,8 @@ impl BufferedCan {
     /// replies). That is safe from interleaving because they run in this
     /// single task and only issue a `write_all` after checking the whole
     /// message fits, so the write never yields midway.
-    pub async fn run(&self, twai: twai::Twai<'static, esp_hal::Async>) {
+    pub async fn run(&self, twai: twai::Twai<'static, esp_hal::Async>, bitrate: CanBitrate) {
+        let tx_timeout = tx_timeout(bitrate);
         let (mut twai_rx, mut twai_tx) = twai.split();
 
         loop {
@@ -113,7 +130,7 @@ impl BufferedCan {
             };
 
             let rd_to = async {
-                let mut parser = CanParser::new(CAN_BITRATE);
+                let mut parser = CanParser::new(bitrate.bps());
                 let mut chunk = [0u8; 64];
                 loop {
                     let n = self.outward.read(&mut chunk).await;
@@ -139,7 +156,7 @@ impl BufferedCan {
                                 else {
                                     continue;
                                 };
-                                match with_timeout(TX_TIMEOUT, twai_tx.transmit_async(&esp_frame))
+                                match with_timeout(tx_timeout, twai_tx.transmit_async(&esp_frame))
                                     .await
                                 {
                                     Ok(Ok(())) => {}
@@ -241,10 +258,11 @@ pub async fn can_task(
     can_buf: &'static BufferedCan,
     twai0: TWAI0<'static>,
     pins: EspCanPins<'static>,
+    bitrate: CanBitrate,
 ) {
     let twai_config =
-        twai::TwaiConfiguration::new(twai0, pins.rx, pins.tx, twai::BaudRate::B500K, TWAI_MODE);
+        twai::TwaiConfiguration::new(twai0, pins.rx, pins.tx, twai_baud_rate(bitrate), TWAI_MODE);
 
     let twai = twai_config.into_async().start();
-    can_buf.run(twai).await;
+    can_buf.run(twai, bitrate).await;
 }

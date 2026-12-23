@@ -82,6 +82,49 @@ impl Default for UartParams {
     }
 }
 
+/// CAN bus bitrate.
+///
+/// Limited to the standard rates the CAN controllers have timings for.
+/// Persisted in the device config and applied when the controller is brought
+/// up, so changes take effect on the next boot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CanBitrate {
+    /// 125 kbit/s.
+    K125,
+    /// 250 kbit/s.
+    K250,
+    /// 500 kbit/s (default).
+    #[default]
+    K500,
+    /// 1 Mbit/s.
+    M1,
+}
+
+impl CanBitrate {
+    /// The bitrate in bits per second.
+    #[must_use]
+    pub const fn bps(self) -> u32 {
+        match self {
+            Self::K125 => 125_000,
+            Self::K250 => 250_000,
+            Self::K500 => 500_000,
+            Self::M1 => 1_000_000,
+        }
+    }
+}
+
+impl TryFrom<u32> for CanBitrate {
+    type Error = ();
+
+    /// Resolves a bitrate given in bits per second.
+    fn try_from(bps: u32) -> Result<Self, Self::Error> {
+        [Self::K125, Self::K250, Self::K500, Self::M1]
+            .into_iter()
+            .find(|rate| rate.bps() == bps)
+            .ok_or(())
+    }
+}
+
 /// UART peripheral configuration.
 ///
 /// Pin numbers (`tx_pin`, `rx_pin`) are target-specific and must be set by
