@@ -106,12 +106,14 @@ impl Footprint {
         is_flash: &dyn Fn(u64) -> bool,
         elf: &Path,
     ) -> Result<(u64, u64)> {
+        let rotext_dummy = Self::section_span(file, ".rotext_dummy");
         let segments: Vec<_> = file
             .segments()
             .map(|segment| {
                 let (_, file_size) = segment.file_range();
                 (segment.address(), file_size, segment.size())
             })
+            .filter(|&segment| !Self::is_placeholder(segment, rotext_dummy))
             .collect();
 
         Self::memory_of(
@@ -122,6 +124,16 @@ impl Footprint {
             board,
             is_flash,
         )
+    }
+
+    /// True if a segment holds nothing but the `.rotext_dummy` section, which only reserves
+    /// flash addresses already used through the other bus. The ESP32-C3 linker script puts it
+    /// in a segment of its own.
+    fn is_placeholder(
+        (addr, file_size, mem_size): (u64, u64, u64),
+        rotext_dummy: Option<(u64, u64)>,
+    ) -> bool {
+        file_size == 0 && rotext_dummy == Some((addr, mem_size))
     }
 
     /// The RAM and stack reserved bytes from the extracted `segments`.
@@ -434,6 +446,19 @@ mod tests {
 
         assert_eq!(stack, 0x100);
         assert_eq!(ram, 0x400 + 0x100 - 0x100 - 0x100 - 0x40);
+    }
+
+    #[test]
+    fn only_the_rotext_dummy_is_a_placeholder() {
+        let dummy = Some((0x4200_0020, 0x2_0000));
+
+        assert!(Footprint::is_placeholder((0x4200_0020, 0, 0x2_0000), dummy));
+        assert!(!Footprint::is_placeholder(
+            (0x4200_0020, 0x2_0000, 0x2_0000),
+            dummy
+        ));
+        assert!(!Footprint::is_placeholder((0x4202_0020, 0, 0x10), dummy));
+        assert!(!Footprint::is_placeholder((0x4200_0020, 0, 0x2_0000), None));
     }
 
     #[test]
