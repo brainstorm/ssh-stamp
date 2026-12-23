@@ -23,12 +23,15 @@ use crate::serial::{BufferedSerial, CtrlD, serial_bridge};
 
 #[cfg(feature = "can")]
 use crate::can::can_bridge;
+#[cfg(feature = "i2c")]
+use crate::i2c::i2c_bridge;
 
-#[cfg(feature = "can")]
-use embassy_futures::select::{Either, select};
+use embassy_futures::select::{Either3, select3};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::channel::Channel;
 
+#[cfg(not(all(feature = "can", feature = "i2c")))]
+use core::future::pending;
 use core::result::Result;
 
 use sunset::packets::PubKey;
@@ -190,6 +193,29 @@ pub enum SessionType {
     Sftp(ChanHandle),
 }
 
+/// Hand-off channels from the connection loop to the per-subsystem bridge
+/// futures in [`ssh_client`].
+pub struct SessionQueues {
+    pub can: Channel<NoopRawMutex, ChanHandle, 1>,
+    pub i2c: Channel<NoopRawMutex, ChanHandle, 1>,
+}
+
+impl SessionQueues {
+    #[must_use]
+    pub fn new() -> Self {
+        SessionQueues {
+            can: Channel::new(),
+            i2c: Channel::new(),
+        }
+    }
+}
+
+impl Default for SessionQueues {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct EventContext<'a> {
     pub session: &'a mut Option<ChanHandle>,
     pub auth_checked: &'a mut bool,
@@ -199,17 +225,16 @@ pub struct EventContext<'a> {
     pub pty: &'a mut bool,
     /// The client sent `SSH_STAMP_TRANSPARENT=1`: forward Ctrl-D too.
     pub transparent: &'a mut bool,
-    /// Hands accepted `can` subsystem channels to the CAN bridge, which
-    /// runs concurrently with the shell (UART) session.
-    #[cfg(feature = "can")]
-    pub can_queue: &'a Channel<NoopRawMutex, ChanHandle, 1>,
-    /// Set once a CAN session is dispatched on this connection. SFTP (OTA)
-    /// needs the connection's full bandwidth, so it is refused afterwards.
-    #[cfg(all(feature = "sftp-ota", feature = "can"))]
-    pub can_dispatched: &'a mut bool,
+    /// Hands accepted bridge subsystem channels (CAN, I2C) to their
+    /// bridges, which run concurrently with the shell (UART) session.
+    pub queues: &'a SessionQueues,
+    /// Set once a bridge session is dispatched on this connection. SFTP
+    /// (OTA) needs the connection's full bandwidth, so it is refused
+    /// afterwards.
+    pub bridge_dispatched: &'a mut bool,
 }
 
-/// Handles SSH session subsystem requests (e.g., SFTP, CAN).
+/// Handles SSH session subsystem requests (e.g., SFTP, CAN, I2C).
 ///
 /// # Errors
 ///
@@ -224,63 +249,50 @@ pub fn session_subsystem(
 
         if !*ctx.auth_checked {
             warn!("Unauthenticated SessionSubsystem rejected");
-            a.fail()?;
-        } else if a.command()?.to_lowercase().as_str() == "sftp" {
+            return a.fail();
+        }
+        let name = a.command()?.to_lowercase();
+        let queue = match name.as_str() {
             #[cfg(feature = "sftp-ota")]
-            {
+            "sftp" => {
                 // SFTP (OTA) is exclusive: it needs the connection's full
-                // bandwidth, so refuse it once a CAN session is active.
-                #[cfg(feature = "can")]
-                let can_active = *ctx.can_dispatched;
-                #[cfg(not(feature = "can"))]
-                let can_active = false;
-                if can_active {
-                    warn!("SFTP subsystem refused: a CAN session is active on this connection");
-                    a.fail()?;
-                } else if let Some(ch) = ctx.session.take() {
-                    debug_assert_eq!(ch.num(), a.channel());
-                    a.succeed()?;
-                    debug!("We got SFTP subsystem");
-                    match chan_pipe.try_send(SessionType::Sftp(ch)) {
-                        Ok(()) => *ctx.auth_checked = false,
-                        Err(e) => log::error!("Could not send the channel: {e:?}"),
-                    }
-                } else {
-                    a.fail()?;
+                // bandwidth, so refuse it once a bridge session is active.
+                if *ctx.bridge_dispatched {
+                    warn!("SFTP subsystem refused: a bridge session is active on this connection");
+                    return a.fail();
                 }
-            }
-            #[cfg(not(feature = "sftp-ota"))]
-            {
-                warn!("SFTP subsystem requested but not supported in this build");
-                a.fail()?;
-            }
-        } else if a.command()?.to_lowercase().as_str() == "can" {
-            #[cfg(feature = "can")]
-            if let Some(ch) = ctx.session.take() {
+                let Some(ch) = ctx.session.take() else {
+                    return a.fail();
+                };
                 debug_assert_eq!(ch.num(), a.channel());
                 a.succeed()?;
-                debug!("We got CAN subsystem");
-                // auth_checked is deliberately left untouched so the same
-                // (already authenticated) connection can still request a
-                // shell session and bridge UART concurrently with CAN.
-                if let Err(e) = ctx.can_queue.try_send(ch) {
-                    log::error!("Could not send the CAN channel: {e:?}");
+                debug!("We got SFTP subsystem");
+                match chan_pipe.try_send(SessionType::Sftp(ch)) {
+                    Ok(()) => *ctx.auth_checked = false,
+                    Err(e) => log::error!("Could not send the channel: {e:?}"),
                 }
-                #[cfg(feature = "sftp-ota")]
-                {
-                    *ctx.can_dispatched = true;
-                }
-            } else {
-                a.fail()?;
+                return Ok(());
             }
-            #[cfg(not(feature = "can"))]
-            {
-                warn!("CAN subsystem requested but not supported in this build");
-                a.fail()?;
+            "can" if cfg!(feature = "can") => &ctx.queues.can,
+            "i2c" if cfg!(feature = "i2c") => &ctx.queues.i2c,
+            _ => {
+                warn!("Subsystem {name} is not supported in this build");
+                return a.fail();
             }
-        } else {
-            a.fail()?;
+        };
+        let Some(ch) = ctx.session.take() else {
+            return a.fail();
+        };
+        debug_assert_eq!(ch.num(), a.channel());
+        a.succeed()?;
+        debug!("We got the {name} subsystem");
+        // auth_checked is deliberately left untouched so the same (already
+        // authenticated) connection can still request a shell or another
+        // bridge session and run them concurrently.
+        if let Err(e) = queue.try_send(ch) {
+            log::error!("Could not send the {name} channel: {e:?}");
         }
+        *ctx.bridge_dispatched = true;
     }
     Ok(())
 }
@@ -914,13 +926,10 @@ pub fn defunct() -> Result<(), sunset::Error> {
 
 /// Handles an SSH client connection, bridging UART and SSH.
 ///
-#[cfg_attr(
-    feature = "can",
-    doc = "A `can` subsystem channel is bridged concurrently with the shell",
-    doc = "(UART) session on the same connection. The whole connection is",
-    doc = "torn down when either bridge finishes.",
-    doc = ""
-)]
+/// Bridge subsystem channels (CAN, I2C) are bridged concurrently with the
+/// shell (UART) session on the same connection. The whole connection is torn
+/// down when any bridge finishes.
+///
 /// # Errors
 /// Returns an error if SSH protocol operations or I/O fail.
 pub async fn ssh_client<'a, 'b, U, P>(
@@ -928,11 +937,12 @@ pub async fn ssh_client<'a, 'b, U, P>(
     ssh_server: &'b SSHServer<'a>,
     chan_pipe: &'b Channel<NoopRawMutex, SessionType, 1>,
     #[cfg_attr(
-        not(any(feature = "sftp-ota", feature = "can")),
+        not(any(feature = "sftp-ota", feature = "can", feature = "i2c")),
         allow(unused_variables)
     )]
     platform: &'b P,
-    #[cfg(feature = "can")] can_queue: &'b Channel<NoopRawMutex, ChanHandle, 1>,
+    #[cfg_attr(not(any(feature = "can", feature = "i2c")), allow(unused_variables))]
+    queues: &'b SessionQueues,
 ) -> Result<(), sunset::Error>
 where
     U: BufferedSerial,
@@ -962,24 +972,26 @@ where
     };
 
     #[cfg(feature = "can")]
-    let result = {
-        let can_session = async {
-            let ch = can_queue.receive().await;
-            info!("Handling CAN session");
-            let chan_io: ChanInOut<'_> = ssh_server.stdio(ch).await?;
-            let (stdin, stdout) = chan_io.split();
-            info!("Starting CAN bridge");
-            can_bridge(stdin, stdout, platform.can()).await
-        };
-        match select(session, can_session).await {
-            Either::First(r) | Either::Second(r) => r,
-        }
+    let can_session = async {
+        let ch = queues.can.receive().await;
+        info!("Handling CAN session");
+        let (stdin, stdout) = ssh_server.stdio(ch).await?.split();
+        can_bridge(stdin, stdout, platform.can()).await
     };
     #[cfg(not(feature = "can"))]
-    let result = session.await;
-    result
-}
+    let can_session = pending();
 
-pub fn bridge_disable() {
-    debug!("Bridge disabled: WIP");
+    #[cfg(feature = "i2c")]
+    let i2c_session = async {
+        let ch = queues.i2c.receive().await;
+        info!("Handling I2C session");
+        let (stdin, stdout) = ssh_server.stdio(ch).await?.split();
+        i2c_bridge(stdin, stdout, &mut *platform.i2c().lock().await).await
+    };
+    #[cfg(not(feature = "i2c"))]
+    let i2c_session = pending();
+
+    match select3(session, can_session, i2c_session).await {
+        Either3::First(r) | Either3::Second(r) | Either3::Third(r) => r,
+    }
 }

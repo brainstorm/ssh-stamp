@@ -118,6 +118,8 @@ async fn main(spawner: Spawner) -> ! {
     let can_buf: &'static BufferedCan = {
         // Boards that mux their CAN pins with other functions declare the
         // routing in their TOML; a no-op for boards without a [can_mux].
+        // Must run before the I2C setup below: the mux may sit on the same
+        // bus, so it only reborrows the I2C peripheral and pins.
         ssh_stamp_esp32_boards::setup_can_transceiver!(peripherals);
 
         let can_pins = ssh_stamp_esp32_boards::take_can_pins!(peripherals);
@@ -131,10 +133,15 @@ async fn main(spawner: Spawner) -> ! {
         can_buf
     };
 
-    #[cfg(feature = "can")]
-    let platform = EspPlatform::new(can_buf);
-    #[cfg(not(feature = "can"))]
-    let platform = EspPlatform::new();
+    let platform = EspPlatform {
+        #[cfg(feature = "can")]
+        can: can_buf,
+        #[cfg(feature = "i2c")]
+        i2c: {
+            let (sda, scl) = ssh_stamp_esp32_boards::take_i2c_pins!(peripherals);
+            ssh_stamp_esp32::new_i2c(peripherals.I2C0, sda, scl)
+        },
+    };
 
     mem_probe::checkpoint(Checkpoint::PeripheralsReady);
     bench::log_heap("peripherals");

@@ -50,6 +50,14 @@ pub trait PlatformServices {
     #[cfg(feature = "can")]
     fn can(&self) -> &'static Self::Can;
 
+    /// The I2C bus this platform provides.
+    #[cfg(feature = "i2c")]
+    type I2c: embedded_hal_async::i2c::I2c;
+
+    /// The I2C bus for the SSH `i2c` subsystem.
+    #[cfg(feature = "i2c")]
+    fn i2c(&self) -> &sunset_async::SunsetMutex<Self::I2c>;
+
     /// Persist the full config to non-volatile storage.
     ///
     /// # Errors

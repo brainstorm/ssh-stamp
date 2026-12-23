@@ -17,8 +17,9 @@ use log::trace;
 
 use crate::config::SSHStampConfig;
 use crate::handle::{
-    EventContext, SessionType, defunct, first_auth, hostkeys, open_session, password_auth,
-    pubkey_auth, session_env, session_exec, session_pty, session_shell, session_subsystem,
+    EventContext, SessionQueues, SessionType, defunct, first_auth, hostkeys, open_session,
+    password_auth, pubkey_auth, session_env, session_exec, session_pty, session_shell,
+    session_subsystem,
 };
 use crate::mem_probe::{Checkpoint, checkpoint, log_kex_elapsed};
 use crate::platform::PlatformServices;
@@ -46,7 +47,7 @@ pub async fn connection_loop<P: PlatformServices>(
     chan_pipe: &Channel<NoopRawMutex, SessionType, 1>,
     config: &SunsetMutex<SSHStampConfig>,
     platform: &P,
-    #[cfg(feature = "can")] can_queue: &Channel<NoopRawMutex, ChanHandle, 1>,
+    queues: &SessionQueues,
 ) -> Result<(), sunset::Error> {
     let mut session: Option<ChanHandle> = None;
     let mut config_changed = false;
@@ -54,8 +55,7 @@ pub async fn connection_loop<P: PlatformServices>(
     let mut pty = false;
     let mut transparent = false;
     let mut auth_checked = false;
-    #[cfg(all(feature = "sftp-ota", feature = "can"))]
-    let mut can_dispatched = false;
+    let mut bridge_dispatched = false;
 
     loop {
         let mut ph = ProgressHolder::new();
@@ -70,10 +70,8 @@ pub async fn connection_loop<P: PlatformServices>(
             needs_reset: &mut needs_reset,
             pty: &mut pty,
             transparent: &mut transparent,
-            #[cfg(feature = "can")]
-            can_queue,
-            #[cfg(all(feature = "sftp-ota", feature = "can"))]
-            can_dispatched: &mut can_dispatched,
+            queues,
+            bridge_dispatched: &mut bridge_dispatched,
         };
 
         match ev {
