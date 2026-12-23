@@ -104,13 +104,13 @@ for the crate front pages.
 
    [build]
    chip = "esp32c6"
-   # features = ["can"]   # optional: features this board always needs
 
    # [gpio]               # optional: pins held at a level while running,
    # low = [6]            # e.g. a CAN transceiver's standby input
    # high = [9]
    ```
-2. Add the matching `board-<name>` feature in that platform's `Cargo.toml`.
+2. Add the matching `board-<name>` feature in that platform's `Cargo.toml`. List
+   any features the board always needs there too, e.g. `can`.
 3. Register the board in `BOARDS` in
    [`xtask/src/board.rs`](../xtask/src/board.rs) using the name, feature, target
    triple, toolchain and RAM windows. This is what `cargo xtask list` will use.  
