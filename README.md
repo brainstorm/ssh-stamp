@@ -38,7 +38,7 @@ The API docs for each crate are published on docs.rs:
 
 ## Targets
 
-At present only Espressif ICs are supported but other targets (i.e Raspberry Pico2 or Dabao-1x) are planned in the future.
+Espressif ICs are the main target. There is also a port to the [Bouffalo BL616](boards/ssh-stamp-bl/README.md); others, such as the Raspberry Pico2, are planned.
 
 ## Acknowledgement
 
