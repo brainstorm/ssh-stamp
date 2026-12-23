@@ -13,8 +13,8 @@
 //!   on its own if the link drops later.
 //!
 //! The BL616 radio is 2.4 GHz only. A 5 GHz band setting is ignored with a
-//! warning, as on the 2.4 GHz-only ESP32s: refusing it would leave a board
-//! that was provisioned with one unable to boot.
+//! warning: refusing it would leave a board that was provisioned with one
+//! unable to boot.
 
 use core::net::{Ipv4Addr, SocketAddrV4};
 

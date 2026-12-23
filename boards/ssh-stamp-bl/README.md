@@ -16,10 +16,9 @@ nothing links Bouffalo's wireless libraries and there is no `FreeRTOS`.
 
 ## Building
 
-This directory is a cargo workspace of its own. bl-hal links `riscv-rt` 0.18
-and esp-hal links `esp-riscv-rt`, and cargo allows one `links = "riscv-rt"`
-per lockfile, so these crates cannot share the root workspace. They take
-`ssh-stamp` and `ssh-stamp-hal` by path.
+This directory is a cargo workspace of its own. bl-hal links `riscv-rt` 0.18,
+and cargo allows one `links = "riscv-rt"` per lockfile, which the root workspace
+already uses. These crates take `ssh-stamp` and `ssh-stamp-hal` by path.
 
 xtask runs cargo from here for the board:
 
