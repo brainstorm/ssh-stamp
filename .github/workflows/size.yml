@@ -40,6 +40,7 @@ jobs:
             { name: "esp32c6-devkitc", xtensa: false },
             { name: "esp32c61-devkitc", xtensa: false },
             { name: "esp32-s2-saola", xtensa: true },
+            { name: "meatpi-wican", xtensa: false },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true },
         ]
     steps:
@@ -51,7 +52,7 @@ jobs:
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: nightly-2026-11-16
-          target: riscv32imac-unknown-none-elf
+          target: riscv32imc-unknown-none-elf,riscv32imac-unknown-none-elf
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.board.xtensa }}
         uses: esp-rs/xtensa-toolchain@v1.7.0

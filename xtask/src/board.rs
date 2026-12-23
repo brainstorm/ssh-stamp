@@ -139,6 +139,17 @@ const PARTITIONS: &str = "boards/ssh-stamp-esp/ssh-stamp-esp32/partitions.csv";
 /// The cargo profile to build the firmware with.
 pub const PROFILE: &str = "release";
 
+/// The RAM regions that the esp32c3 declares. These values should be updated if esp-hal ever
+/// updates the regions.
+///
+/// Sourced from the `memory.x` that esp-hal 1.3 generates: DRAM (with the memory the bootloader
+/// frees), the same SRAM on the instruction bus, and RTC fast memory.
+const ESP32C3_RAM: &[(u64, u64)] = &[
+    (0x3FC8_0000, 0x3FCD_E710),
+    (0x4037_C000, 0x403C_E400),
+    (0x5000_0000, 0x5000_2000),
+];
+
 /// The RAM regions that the esp32c5 declares. These values should be updated if esp-hal ever
 /// updates the regions.
 ///
@@ -240,6 +251,20 @@ pub const BOARDS: &[Board] = &[
         riscv: false,
         ram: ESP32S2_RAM,
         partitions: None,
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "meatpi-wican",
+        family: Family::Esp,
+        feature: "board-meatpi-wican",
+        soc: "esp32c3",
+        target: "riscv32imc-unknown-none-elf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        riscv: true,
+        ram: ESP32C3_RAM,
+        partitions: Some(PARTITIONS),
         max_flash_kib: None,
         max_ram_kib: None,
     },

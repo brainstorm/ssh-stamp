@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# MeatPi WiCAN (ESP32-C3). The OBD-II and USB variants share this pinout, see
+# https://github.com/meatpiHQ/wican-fw/blob/main/main/hw_config.h
+url = "https://docs.meatpi.com/wican-obd/hardware/pinout/"
+
+[pins]
+# UART0's default pins, which is where the USB variant's serial port sits.
+uart_rx = 20
+uart_tx = 21
+can_tx = 0
+can_rx = 3
+
+# The CAN transceiver's standby input: low is normal operation.
+[gpio]
+low = [6]
+
+# Consumed by `cargo xtask`; the BSP build script ignores this section.
+[build]
+chip = "esp32c3"
