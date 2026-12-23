@@ -68,6 +68,9 @@ async fn main(spawner: Spawner) -> ! {
     ssh_stamp_esp32_boards::select_board!();
     debug!("Active board: {}", B::NAME);
 
+    // Enable pins, standby inputs and the like, before any bus needs them.
+    ssh_stamp_esp32_boards::setup_board_gpios!(peripherals);
+
     let (rx_pin, tx_pin, rx_num, tx_num) = ssh_stamp_esp32_boards::take_uart_pins!(peripherals);
     let pins = EspUartPins {
         rx: rx_pin,

@@ -105,6 +105,10 @@ for the crate front pages.
    [build]
    chip = "esp32c6"
    # features = ["can"]   # optional: features this board always needs
+
+   # [gpio]               # optional: pins held at a level while running,
+   # low = [6]            # e.g. a CAN transceiver's standby input
+   # high = [9]
    ```
 2. Add the matching `board-<name>` feature in that platform's `Cargo.toml`.
 3. Register the board in `BOARDS` in

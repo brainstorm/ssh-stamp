@@ -86,6 +86,8 @@ struct BoardDef {
     url: Option<String>,
     pins: Pins,
     can_mux: Option<CanMux>,
+    #[serde(default)]
+    gpio: GpioLevels,
     build: Option<BuildSection>,
 }
 
@@ -117,6 +119,17 @@ struct CanMux {
     writes: Vec<[u8; 2]>,
 }
 
+/// Pins the board needs held at a fixed level for as long as the firmware
+/// runs, e.g. the standby input of a CAN transceiver.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GpioLevels {
+    #[serde(default)]
+    low: Vec<u8>,
+    #[serde(default)]
+    high: Vec<u8>,
+}
+
 /// A parsed board ready for codegen.
 struct Board {
     name: String,
@@ -131,6 +144,7 @@ struct Board {
     i2c_sda: Option<u8>,
     i2c_scl: Option<u8>,
     can_mux: Option<CanMux>,
+    gpio: GpioLevels,
 }
 
 /// Errors surfaced by the build script as `Result`.
@@ -231,6 +245,7 @@ fn load_boards(boards_dir: &Path) -> Result<Vec<Board>> {
             i2c_sda: def.pins.i2c_sda,
             i2c_scl: def.pins.i2c_scl,
             can_mux: def.can_mux,
+            gpio: def.gpio,
         });
     }
 
@@ -274,6 +289,7 @@ fn generate_code(boards: &[Board]) -> Result<String> {
     gen_take_can_pins(&mut out, boards);
     gen_take_i2c_pins(&mut out, boards);
     gen_setup_can_transceiver(&mut out, boards);
+    gen_setup_board_gpios(&mut out, boards);
     gen_select_board(&mut out, boards);
 
     Ok(out)
@@ -647,6 +663,79 @@ fn gen_setup_can_transceiver(out: &mut String, boards: &[Board]) {
         .collect();
 
     let rendered = SETUP_CAN_TRANSCEIVER_TMPL
+        .replace("{branches}", &branches)
+        .replace("{features}", &features.join(", "));
+
+    out.push_str(&rendered);
+    out.push('\n');
+}
+
+/// Doc-comment + signature for `setup_board_gpios!`. Per-board branches are
+/// inserted at `{branches}` and the fallback `not(any(...))` feature list at
+/// `{features}`.
+const SETUP_BOARD_GPIOS_TMPL: &str = r#"/// Drive the pins listed in the board's `[gpio]` TOML section to their level.
+///
+/// Consumes those pins from `peripherals`. Boards without a `[gpio]` section
+/// expand to a no-op.
+///
+/// # Panics
+///
+/// Compile-time error if no board feature is selected.
+#[macro_export]
+macro_rules! setup_board_gpios {
+    ($peripherals:expr) => {{
+{branches}        #[cfg(not(any({features})))]
+        {{
+            compile_error!("No board feature selected. Pass --features board-<name>. See ssh-stamp-esp32-boards crate for available boards.");
+        }}
+    }};
+}
+"#;
+
+/// `#[cfg]` branch inside `setup_board_gpios!` for a board with a `[gpio]`
+/// section. `{pins}` receives one `GPIO_LEVEL` line per pin.
+const GPIO_BRANCH: &str = r#"        #[cfg(feature = "{feature}")]
+        {
+{pins}        }
+"#;
+
+/// One pin held at a level. Dropping the driver leaves the pin configured, and
+/// the singleton is consumed, so nothing else can change it.
+const GPIO_LEVEL: &str = r"            let _ = ::esp_hal::gpio::Output::new(
+                $peripherals.GPIO{pin},
+                ::esp_hal::gpio::Level::{level},
+                ::esp_hal::gpio::OutputConfig::default(),
+            );
+";
+
+fn gen_setup_board_gpios(out: &mut String, boards: &[Board]) {
+    let mut branches = String::new();
+    for b in boards {
+        let mut pins = String::new();
+        for (level, numbers) in [("Low", &b.gpio.low), ("High", &b.gpio.high)] {
+            for pin in numbers {
+                pins.push_str(
+                    &GPIO_LEVEL
+                        .replace("{pin}", &pin.to_string())
+                        .replace("{level}", level),
+                );
+            }
+        }
+        if !pins.is_empty() {
+            branches.push_str(
+                &GPIO_BRANCH
+                    .replace("{feature}", &b.feature)
+                    .replace("{pins}", &pins),
+            );
+        }
+    }
+
+    let features: Vec<String> = boards
+        .iter()
+        .map(|b| format!("feature = \"{}\"", b.feature))
+        .collect();
+
+    let rendered = SETUP_BOARD_GPIOS_TMPL
         .replace("{branches}", &branches)
         .replace("{features}", &features.join(", "));
 

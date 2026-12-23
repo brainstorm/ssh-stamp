@@ -18,8 +18,9 @@
 //!
 //! 1. Create `boards/{board-name}.toml` with a `[pins]` section (`uart_rx`
 //!    and `uart_tx`, plus `can_tx`/`can_rx` and `i2c_sda`/`i2c_scl` for the
-//!    buses the board breaks out), a `[build]` section naming its chip, and
-//!    an optional `url`.
+//!    buses the board breaks out), a `[build]` section naming its chip, an
+//!    optional `[gpio]` section listing pins to hold `low` or `high` (e.g. a
+//!    transceiver's standby input), and an optional `url`.
 //! 2. Add `board-{name} = []` to `[features]` in `Cargo.toml`.
 //!
 //! No `.rs` file, no macro editing, no binary changes. The `build.rs`
