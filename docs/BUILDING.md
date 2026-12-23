@@ -67,10 +67,10 @@ cargo xtask esp32c6-devkitc run --release
 ## The BL616 port
 
 The Bouffalo BL616 port lives in [`boards/ssh-stamp-bl`](../boards/ssh-stamp-bl/README.md),
-a cargo workspace of its own because its HAL and esp-hal link different
-`riscv-rt` crates. xtask builds it from there like any other board
-(`cargo xtask sipeed-m0s-dock build --release`), and flashes it through the
-boot ROM with [`tools/bflb-isp`](../tools/bflb-isp); see its README.
+a cargo workspace of its own because its HAL needs its own `riscv-rt`. xtask
+builds it from there (`cargo xtask sipeed-m0s-dock build --release`), and
+flashes it through the boot ROM with [`tools/bflb-isp`](../tools/bflb-isp); see
+its README.
 
 ## Everything CI checks
 

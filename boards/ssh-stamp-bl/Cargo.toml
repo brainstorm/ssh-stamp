@@ -4,9 +4,9 @@
 
 # The Bouffalo BL616 port, as a workspace of its own.
 #
-# bl-hal links riscv-rt 0.18 and esp-hal links esp-riscv-rt, and cargo allows
-# only one package per `links = "riscv-rt"` in a lockfile, so these crates
-# cannot share the root workspace with the ESP32 port. They take the
+# bl-hal links riscv-rt 0.18. Cargo allows only one package per
+# `links = "riscv-rt"` in a lockfile and the root workspace's already has one,
+# so these crates cannot be members of it. They take the
 # platform-agnostic `ssh-stamp` and `ssh-stamp-hal` crates by path, and the
 # lints and release profile below mirror the root workspace's.
 #

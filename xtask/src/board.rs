@@ -46,7 +46,7 @@ pub enum Family {
     /// Espressif chips: built in the root workspace, flashed with espflash.
     Esp,
     /// Bouffalo chips: built in their own workspace, whose HAL's `riscv-rt`
-    /// clashes with `esp-riscv-rt`, and flashed through the boot ROM's ISP.
+    /// clashes with the root workspace's, and flashed through the boot ROM's ISP.
     /// The firmware runs from an A/B slot behind ssh-stamp's own bootloader.
     Bouffalo {
         /// The flash range ssh-stamp keeps its config in.
