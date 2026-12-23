@@ -33,22 +33,29 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
 members = [
+    # Host-side build tooling shared by the BSP build scripts.
+    "ssh-stamp-board-codegen",
     "ssh-stamp-hal",
     "boards/ssh-stamp-esp/ssh-stamp-esp32",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-boards",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy",
     "boards/ssh-stamp-esp/ssh-stamp-esp32-hil",
+    "ssh-stamp-rp2350",
+    "ssh-stamp-rp2350-boards",
     "ssh-stamp-ota",
     "tools/bflb-isp",
     "xtask",
 ]
+# Third-party code we only carry a patch against is excluded so `cargo fmt
+# --all` and the workspace lints leave it alone: it has to stay diffable
+# against the upstream release it came from.
 # The BL616 port is its own workspace: bl-hal links riscv-rt 0.18 and esp-hal
 # links esp-riscv-rt, and cargo allows one `links = "riscv-rt"` per lockfile.
-exclude = ["boards/ssh-stamp-bl"]
+exclude = ["vendor/embassy-net-wiznet", "boards/ssh-stamp-bl"]
 # What a `cargo test` / `build` / `check` at the root operates on. Any crates
 # that are buildable on the host are here. The firmware crates are left out
 # and must be run using the `cargo xtask <target> <cargo command>` syntax.
-default-members = [".", "ssh-stamp-ota", "tools/bflb-isp", "xtask"]
+default-members = [".", "ssh-stamp-board-codegen", "ssh-stamp-ota", "tools/bflb-isp", "xtask"]
 
 [workspace.package]
 version = "1.0.4"
@@ -77,6 +84,7 @@ workspace = true
 # these in step with `workspace.package.version`.
 ssh-stamp = { path = ".", version = "1.0.4", default-features = false }
 ssh-stamp-hal = { path = "ssh-stamp-hal", version = "1.0.4" }
+ssh-stamp-board-codegen = { path = "ssh-stamp-board-codegen", version = "1.0.4" }
 ssh-stamp-esp32 = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32", version = "1.0.4", default-features = false }
 ssh-stamp-esp32-boards = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32-boards", version = "1.0.4" }
 ssh-stamp-esp32-entropy = { path = "boards/ssh-stamp-esp/ssh-stamp-esp32-entropy", version = "1.0.4", default-features = false }
@@ -145,9 +153,6 @@ smoltcp = { version = "0.12", default-features = false, features = [
 # Utilities
 log = "0.4"
 static_cell = { version = "2.1" }
-once_cell = { version = "1", features = [
-    "critical-section",
-], default-features = false }
 portable-atomic = "1"
 snafu = { version = "0.8", default-features = false }
 pastey = "0.1"
@@ -167,6 +172,9 @@ cfg-if = "1"
 esp-config = { workspace = true }
 ed25519-dalek = { version = "3", default-features = false }
 embassy-executor = { workspace = true }
+edge-dhcp = { workspace = true, optional = true }
+edge-nal = { workspace = true, optional = true }
+edge-nal-embassy = { workspace = true, optional = true }
 embassy-net = { workspace = true }
 smoltcp = { workspace = true }
 embassy-time = { workspace = true }
@@ -174,6 +182,9 @@ embedded-io-async = { workspace = true }
 embedded-can = { workspace = true, optional = true }
 embedded-hal-async = { workspace = true, optional = true }
 hex = { version = "0.4", default-features = false }
+linked_list_allocator = { version = "0.10", default-features = false, features = [
+    "use_spin",
+], optional = true }
 log = { workspace = true }
 ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["ed25519"] }
 sunset = { workspace = true }
@@ -193,9 +204,12 @@ embedded-storage-async = { workspace = true }
 portable-atomic = { workspace = true }
 snafu = { workspace = true }
 pastey = { workspace = true }
+static_cell = { workspace = true, optional = true }
 
 [dev-dependencies]
 embedded-storage-inmemory = "0.1"
+# The host's critical section, for the embassy pipes in `src/uart.rs`.
+critical-section = { version = "1.2", features = ["std"] }
 
 [build-dependencies]
 esp-config = { version = "0.9", features = ["build"] }
@@ -232,4 +246,21 @@ can = ["dep:embedded-can"]
 
 # Enables I2C master tunnelling over SSH via the "i2c" subsystem
 i2c = ["dep:embedded-hal-async"]
+
+# The DHCP server for ports with a WiFi access point.
+dhcp-server = ["dep:edge-dhcp", "dep:edge-nal", "dep:edge-nal-embassy"]
+
+# A global allocator, for ports whose HAL does not bring one.
+heap = ["dep:linked_list_allocator", "dep:static_cell"]
+
 mem-probe = []
+
+# embassy-net-wiznet 0.3.0 with embassy main's driver fixes backported,
+# vendored under vendor/ (see the README there for what and why). Without
+# them a malformed frame size header panics or desynchronises RX for good,
+# `write_frame` can starve the executor, and the W6300 runs unfiltered with
+# 4 KiB buffers. The next release needs the unreleased xarxa-based
+# embassy-net, and a git dependency on main only resolves when the whole
+# embassy time/sync family is patched too; vendor/README.md has the exit plan.
+[patch.crates-io]
+embassy-net-wiznet = { path = "vendor/embassy-net-wiznet" }

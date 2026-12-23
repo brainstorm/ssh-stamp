@@ -6,7 +6,7 @@
 //!
 //! The BL616 boot ROM runs one image, the one behind the boot header at flash
 //! offset 0. That image is this crate's bootloader. It reads the otadata
-//! records, picks a slot and starts it with [`bl_hal::boot::boot_at`], which
+//! records, picks a slot and starts it with `bl_hal::boot::boot_at`, which
 //! maps the slot at `0xA000_0000`. Both slots hold the same kind of image,
 //! linked to run from there, so an update is the firmware as built, with no
 //! header and no relocation.
@@ -85,7 +85,7 @@ impl Slot {
     }
 
     /// The slot starting at `offset`, the running image's
-    /// [`bl_hal::boot::image_offset`].
+    /// `bl_hal::boot::image_offset`.
     #[must_use]
     pub fn at(offset: u32) -> Option<Slot> {
         [Slot::A, Slot::B]

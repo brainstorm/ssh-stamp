@@ -54,12 +54,6 @@ on:
 permissions:
   contents: read
 
-# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
-# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
-# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
-env:
-  RUSTUP_TOOLCHAIN: nightly-2026-11-16
-
 jobs:
   generate-sbom:
     name: Generate SBOM
@@ -95,9 +89,7 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.10
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: nightly-2026-11-16
+        run: rustup toolchain install # from rust-toolchain.toml
 
       # `BOARDS` in xtask/src/board.rs is the single source of truth: adding a
       # board there is enough to release it, with no edit to this workflow.
@@ -129,13 +121,8 @@ jobs:
       - name: Cache
         uses: mozilla-actions/sccache-action@v0.0.10
 
-      - name: Setup Rust toolchain for RISC-V
-        if: ${{ !matrix.board.xtensa }}
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          target: ${{ matrix.board.triple }}
-          toolchain: nightly-2026-11-16
-          components: rust-src
+      - name: Setup Rust toolchain
+        run: rustup toolchain install # from rust-toolchain.toml
 
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.board.xtensa }}
@@ -148,27 +135,13 @@ jobs:
           ldproxy: false
           version: 1.100.0.0
 
-      - name: Build firmware
-        run: cargo xtask ${{ matrix.board.name }} build --release
-
       - name: Install espflash
         uses: taiki-e/install-action@v2
         with:
           tool: espflash
 
-      - name: Generate .bin image from ELF
-        run: |
-          mkdir -p release-assets
-          ELF_PATH="target/boards/${{ matrix.board.name }}/${{ matrix.board.triple }}/release/ssh-stamp-esp32"
-          # Mirrors xtask's flash path: the partition table is passed only for
-          # boards that declare one, and is whatever board.rs declares it to be.
-          PARTITIONS="${{ matrix.board.partitions }}"
-          args=(--chip "${{ matrix.board.soc }}")
-          if [ -n "$PARTITIONS" ]; then
-            args+=(--partition-table "$PARTITIONS")
-          fi
-          espflash save-image "${args[@]}" "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.board.name }}.bin"
-          cp "$ELF_PATH" "release-assets/ssh-stamp-${{ matrix.board.name }}.elf"
+      - name: Build firmware images
+        run: cargo xtask image --board ${{ matrix.board.name }} -o release-assets
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
@@ -227,10 +200,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          target: riscv32imac-unknown-none-elf
-          toolchain: nightly-2026-11-16
+        run: rustup toolchain install # from rust-toolchain.toml
 
       - name: Authenticate with crates.io
         id: auth

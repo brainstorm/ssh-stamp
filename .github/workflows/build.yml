@@ -16,12 +16,6 @@ on:
     branches:
       - main
 
-# Pinned: getrandom's extern_impl backend fails on nightlies after nightly-2026-11-16
-# ("eii with default impl is unstable"). Unpin once getrandom/rustc catch up.
-# RUSTUP_TOOLCHAIN overrides rust-toolchain.toml; xtask's +esp still wins.
-env:
-  RUSTUP_TOOLCHAIN: nightly-2026-11-16
-
 jobs:
   targets:
     name: Build ${{ matrix.target.name }}
@@ -42,12 +36,15 @@ jobs:
             { name: "esp32c3", xtensa: false },
             { name: "esp32", xtensa: true },
             { name: "esp32s3", xtensa: true },
+            # Without a network controller, which only the boards select.
+            { name: "rp2350", xtensa: false, no_hil: true },
             # Boards, i.e. full firmware binaries.
             { name: "esp32c5-devkitc", xtensa: false, extra_features: "i2c" },
             { name: "esp32c6-devkitc", xtensa: false, extra_features: "sftp-ota,mem-probe,bench-loopback,ipv6,i2c" },
             { name: "esp32c61-devkitc", xtensa: false, extra_features: "i2c" },
             { name: "esp32-s2-saola", xtensa: true, extra_features: "i2c" },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack,i2c" },
+            { name: "w6300-evb-pico2", xtensa: false, hil: false, extra_features: "ipv6" },
             { name: "sipeed-m0s-dock", xtensa: false, hil: false, extra_features: "sftp-ota,ipv6" },
         ]
     steps:
@@ -55,13 +52,8 @@ jobs:
         uses: mozilla-actions/sccache-action@v0.0.10
       - name: Checkout code
         uses: actions/checkout@v6
-      - name: Setup Rust toolchain for RISC-V
-        if: ${{ !matrix.target.xtensa }}
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          target: riscv32imc-unknown-none-elf,riscv32imac-unknown-none-elf
-          toolchain: nightly-2026-11-16
-          components: rust-src, clippy, rustfmt
+      - name: Setup Rust toolchain
+        run: rustup toolchain install # from rust-toolchain.toml
       - name: Setup Rust toolchain for Xtensa
         if: ${{ matrix.target.xtensa }}
         uses: esp-rs/xtensa-toolchain@v1.7.0
@@ -97,17 +89,18 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
       - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: nightly-2026-11-16
-          components: clippy, rustfmt
+        run: rustup toolchain install # from rust-toolchain.toml
       # Firmware clippy runs per target in the build matrix above. This
       # lints every host crate instead, the default set already includes
       # xtask and ssh-stamp-ota.
       - name: Clippy host crates
-        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,i2c,ipv6,mem-probe -- -D warnings
+        run: cargo clippy --all-targets --features ssh-stamp-ota/std,can,dhcp-server,heap,i2c,ipv6,mem-probe -- -D warnings
       - name: Format
         run: cargo fmt --all -- --check
+      # Fails if a vendored crate drifts from its upstream release beyond the
+      # documented patch, and warns once upstream publishes a newer release.
+      - name: Vendored crates match upstream
+        run: vendor/check.sh
       - name: Format the BL616 workspace
         run: cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
       # The BL616 bootloader's slot selection and rollback, on the host.
@@ -123,9 +116,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
       - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: nightly-2026-11-16
+        run: rustup toolchain install # from rust-toolchain.toml
       - name: Build utility
         run: cargo build --package ssh-stamp-ota --bin packer --features std
 
@@ -136,14 +127,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
       - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          target: riscv32imac-unknown-none-elf
-          toolchain: nightly-2026-11-16
+        run: rustup toolchain install # from rust-toolchain.toml
+      # xtask picks the crates: every workspace crate the firmware links. One
+      # board per platform, and a chip for what is documented without a board.
       - name: Build all docs
-        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude bflb-isp
-      - name: Check doc warnings
-        run: cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude bflb-isp 2>&1 | grep -iE "broken|warning.*link" || true
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          for target in esp32c6-devkitc esp32c3 w6300-evb-pico2 rp2350 sipeed-m0s-dock; do
+            cargo xtask "$target" doc --no-deps
+          done
 
   # Packages every publishable crate and builds each one from its .crate
   # tarball, as `cargo publish` will on release. The tarballs are built outside
@@ -157,10 +150,7 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v6
       - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          target: riscv32imac-unknown-none-elf
-          toolchain: nightly-2026-11-16
+        run: rustup toolchain install # from rust-toolchain.toml
       - name: Dry-run publish
         env:
           RUSTFLAGS: '-C force-frame-pointers --cfg getrandom_backend="extern_impl"'

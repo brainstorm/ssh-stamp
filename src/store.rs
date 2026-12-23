@@ -5,23 +5,33 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use embassy_sync::once_lock::OnceLock;
 use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 
 use ssh_key::sha2::Digest;
 
-use log::{debug, error};
+use log::{debug, error, warn};
 
+use ssh_stamp_hal::{FlashError, HalError};
 use sunset::error::Error as SunsetError;
+use sunset_async::SunsetMutex;
 
 use crate::config::{SSHStampConfig, UartPins};
 
 use sunset::sshwire::{self, OwnOrBorrow};
 use sunset_sshwire_derive::{SSHDecode, SSHEncode};
 
-// TODO: [Nice to have] Read the right partition and write there instead of hardcoding offset and size.
+pub use crate::config_window::{ConfigWindow, WindowError};
+
 pub const CONFIG_VERSION_SIZE: usize = 4;
 pub const CONFIG_HASH_SIZE: usize = 32;
+/// Size of the config area: one 4 KiB erase sector.
 pub const CONFIG_AREA_SIZE: usize = 4096;
+/// Logical start of the config area, as the store addresses it.
+///
+/// Ports whose flash layout reserves this range (the ESP32 partition table
+/// does) hand their flash over as is. Any other port wraps it in a
+/// [`ConfigWindow`] pointing at its real config sector.
 pub const CONFIG_OFFSET: usize = 0x9000;
 
 // SSHConfig::CURRENT_VERSION must be bumped if any of this struct
@@ -35,6 +45,159 @@ struct FlashConfig<'a> {
 
 impl FlashConfig<'_> {
     const BUF_SIZE: usize = 460; // Must be enough to hold the whole config
+}
+
+/// Flash that holds a config area.
+///
+/// The area is lent out for one operation at a time, because on some ports it
+/// only exists as a borrow of the flash driver. A [`ConfigWindow`] over a
+/// driver the port owns is one already.
+pub trait ConfigStorage {
+    /// The config area, addressed as [`CONFIG_OFFSET`] describes.
+    type Flash<'a>: NorFlash
+    where
+        Self: 'a;
+
+    /// Borrows the config area.
+    ///
+    /// # Errors
+    ///
+    /// If the flash has no usable config area.
+    fn config_flash(&mut self) -> Result<Self::Flash<'_>, HalError>;
+}
+
+impl<F: NorFlash> ConfigStorage for ConfigWindow<F> {
+    type Flash<'a>
+        = &'a mut Self
+    where
+        Self: 'a;
+
+    fn config_flash(&mut self) -> Result<Self::Flash<'_>, HalError> {
+        Ok(self)
+    }
+}
+
+/// A platform's flash storage plus the scratch buffer [`load`] and [`save`]
+/// serialise through.
+///
+/// Every port needs exactly this pair and differs only in `S`, its
+/// [`ConfigStorage`], so the pairing lives here rather than
+/// being retyped once per target.
+pub struct ConfigStore<S> {
+    storage: S,
+    buf: [u8; CONFIG_AREA_SIZE],
+}
+
+impl<S> ConfigStore<S> {
+    #[must_use]
+    pub const fn new(storage: S) -> Self {
+        Self {
+            storage,
+            buf: [0u8; CONFIG_AREA_SIZE],
+        }
+    }
+
+    /// The storage itself, for what a port keeps next to the config, such as
+    /// its firmware slots.
+    pub fn storage_mut(&mut self) -> &mut S {
+        &mut self.storage
+    }
+}
+
+impl<S: ConfigStorage> ConfigStore<S> {
+    /// Borrow the config area and the scratch buffer independently, which is
+    /// how [`load_or_create`] and [`save`] want them.
+    ///
+    /// # Errors
+    ///
+    /// As [`ConfigStorage::config_flash`].
+    pub fn config_flash(&mut self) -> Result<(S::Flash<'_>, &mut [u8]), HalError> {
+        Ok((self.storage.config_flash()?, &mut self.buf))
+    }
+}
+
+/// The one config store a port owns, installed during boot.
+///
+/// A port declares this as a `static` over its own storage type and reaches
+/// it from both the boot path and the SSH handlers. `SunsetMutex` because
+/// saving happens from async handler code; set-once because the storage
+/// peripheral is a singleton and re-registering it would hand out two
+/// independent views of the same sector.
+pub struct ConfigStoreCell<S: 'static> {
+    cell: OnceLock<SunsetMutex<ConfigStore<S>>>,
+}
+
+impl<S: 'static> ConfigStoreCell<S> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            cell: OnceLock::new(),
+        }
+    }
+
+    /// Install the platform's storage. Call once, early in boot; a second
+    /// call is ignored.
+    pub fn init(&self, storage: S) {
+        if self
+            .cell
+            .init(SunsetMutex::new(ConfigStore::new(storage)))
+            .is_err()
+        {
+            warn!("Config store already initialised");
+        }
+    }
+
+    /// The store, or `None` before [`init`](Self::init) has run.
+    #[must_use]
+    pub fn get(&self) -> Option<&SunsetMutex<ConfigStore<S>>> {
+        self.cell.try_get()
+    }
+}
+
+impl<S: ConfigStorage + 'static> ConfigStoreCell<S> {
+    /// Runs [`load_or_create`] on the installed storage.
+    ///
+    /// # Errors
+    ///
+    /// As [`load_or_create`], or if [`init`](Self::init) has not run or the
+    /// flash has no usable config area.
+    pub async fn load_or_create(
+        &self,
+        default_mac: [u8; 6],
+        default_uart_pins: UartPins,
+    ) -> Result<SSHStampConfig, SunsetError> {
+        let Some(store) = self.get() else {
+            return Err(SunsetError::msg("config store not initialised"));
+        };
+        let mut store = store.lock().await;
+        let Ok((mut flash, buf)) = store.config_flash() else {
+            return Err(SunsetError::msg("no usable config area in flash"));
+        };
+        load_or_create(&mut flash, buf, default_mac, default_uart_pins)
+    }
+
+    /// Runs [`save`] on the installed storage, as
+    /// [`PlatformServices::save_config`](crate::platform::PlatformServices::save_config)
+    /// wants it.
+    ///
+    /// # Errors
+    ///
+    /// [`HalError::Flash`] if the write fails, [`init`](Self::init) has not
+    /// run or the flash has no usable config area.
+    pub async fn save(&self, config: &SSHStampConfig) -> Result<(), HalError> {
+        let Some(store) = self.get() else {
+            return Err(HalError::Flash(FlashError::InternalError));
+        };
+        let mut store = store.lock().await;
+        let (mut flash, buf) = store.config_flash()?;
+        save(&mut flash, buf, config).map_err(|_| HalError::Flash(FlashError::Write))
+    }
+}
+
+impl<S: 'static> Default for ConfigStoreCell<S> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn config_hash(config: &SSHStampConfig) -> Result<[u8; 32], SunsetError> {

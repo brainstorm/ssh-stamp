@@ -10,6 +10,7 @@ use crate::util::workspace_root;
 use anyhow::{Context, Result};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use ssh_stamp::config::UartPins;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
@@ -40,7 +41,7 @@ impl fmt::Display for Toolchain {
     }
 }
 
-/// The chip vendor a board's firmware is built and flashed for.
+/// The chip family a board's firmware is built and flashed for.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum Family {
     /// Espressif chips: built in the root workspace, flashed with espflash.
@@ -56,13 +57,16 @@ pub enum Family {
         /// Where the slot a USB flash writes starts.
         slot: u32,
     },
+    /// The Raspberry Pi RP2350: built in the root workspace, flashed over a
+    /// debug probe or by dropping a UF2 onto its USB bootloader's drive.
+    Rp2350,
 }
 
 impl Family {
     /// The cargo workspace, relative to the root one.
     pub fn workspace(self) -> &'static str {
         match self {
-            Family::Esp => ".",
+            Family::Esp | Family::Rp2350 => ".",
             Family::Bouffalo { .. } => "boards/ssh-stamp-bl",
         }
     }
@@ -72,6 +76,25 @@ impl Family {
         match self {
             Family::Esp => "ssh-stamp-esp32",
             Family::Bouffalo { .. } => "ssh-stamp-bl616",
+            Family::Rp2350 => "ssh-stamp-rp2350",
+        }
+    }
+
+    /// The directory of the board definition TOMLs, relative to the root
+    /// workspace.
+    pub fn boards_dir(self) -> &'static str {
+        match self {
+            Family::Esp => "boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards",
+            Family::Bouffalo { .. } => "boards/ssh-stamp-bl/ssh-stamp-bl616-boards/boards",
+            Family::Rp2350 => "ssh-stamp-rp2350-boards/boards",
+        }
+    }
+
+    /// The package with the on-hardware tests, for families that have them.
+    pub fn hil_package(self) -> Option<&'static str> {
+        match self {
+            Family::Esp => Some("ssh-stamp-esp32-hil"),
+            Family::Bouffalo { .. } | Family::Rp2350 => None,
         }
     }
 
@@ -79,7 +102,7 @@ impl Family {
     /// it, for families that ship their own.
     pub fn bootloader(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Family::Esp => None,
+            Family::Esp | Family::Rp2350 => None,
             Family::Bouffalo { .. } => Some(("ssh-stamp-bl616-boot", "bootloader")),
         }
     }
@@ -95,7 +118,7 @@ impl Family {
 pub struct Board {
     /// The board name.
     pub name: &'static str,
-    /// The chip vendor, which picks the workspace and flasher.
+    /// The chip family, which picks the workspace and flasher.
     pub family: Family,
     /// The feature that selects the board's pins.
     pub feature: &'static str,
@@ -107,8 +130,6 @@ pub struct Board {
     pub toolchain: Toolchain,
     /// For xtensa, adds `-Z build-std=core,alloc`.
     pub build_std: bool,
-    /// Set to `true` for RISC-V boards, `false` for Xtensa.
-    pub riscv: bool,
     /// The inclusive start and exclusive end address windows for the internal RAM.
     pub ram: &'static [(u64, u64)],
     /// The partition table to build for.
@@ -125,6 +146,8 @@ pub struct Board {
 pub struct Chip {
     /// The chip name, which is also the cargo feature that selects it.
     pub name: &'static str,
+    /// The chip family, which picks the workspace.
+    pub family: Family,
     /// The rust target.
     pub target: &'static str,
     /// The toolchain that builds this target.
@@ -180,6 +203,9 @@ const ESP32S3_RAM: &[(u64, u64)] = &[
     (0x600F_E000, 0x6010_0000),
 ];
 
+/// The RAM regions of the RP2350: the striped banks, then the two direct ones.
+/// Must match `ssh-stamp-rp2350/memory.x`.
+const RP2350_RAM: &[(u64, u64)] = &[(0x2000_0000, 0x2008_0000), (0x2008_0000, 0x2008_2000)];
 /// The BL616's OCRAM and WRAM.
 ///
 /// Sourced from bl-hal's memory map and the BL616 reference manual.
@@ -195,7 +221,6 @@ pub const BOARDS: &[Board] = &[
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: ESP32C5_RAM,
         partitions: Some(PARTITIONS),
         max_flash_kib: None,
@@ -209,7 +234,6 @@ pub const BOARDS: &[Board] = &[
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: ESP32C6_RAM,
         partitions: Some(PARTITIONS),
         max_flash_kib: Some(1152),
@@ -223,7 +247,6 @@ pub const BOARDS: &[Board] = &[
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: ESP32C61_RAM,
         partitions: Some(PARTITIONS),
         max_flash_kib: None,
@@ -237,9 +260,8 @@ pub const BOARDS: &[Board] = &[
         target: "xtensa-esp32s2-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
-        riscv: false,
         ram: ESP32S2_RAM,
-        partitions: None,
+        partitions: Some(PARTITIONS),
         max_flash_kib: None,
         max_ram_kib: None,
     },
@@ -251,9 +273,21 @@ pub const BOARDS: &[Board] = &[
         target: "xtensa-esp32s3-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
-        riscv: false,
         ram: ESP32S3_RAM,
         partitions: Some(PARTITIONS),
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "w6300-evb-pico2",
+        family: Family::Rp2350,
+        feature: "board-w6300-evb-pico2",
+        soc: "rp2350",
+        target: "thumbv8m.main-none-eabihf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        ram: RP2350_RAM,
+        partitions: None,
         max_flash_kib: None,
         max_ram_kib: None,
     },
@@ -270,7 +304,6 @@ pub const BOARDS: &[Board] = &[
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
-        riscv: true,
         ram: BL616_RAM,
         partitions: None,
         max_flash_kib: None,
@@ -284,51 +317,66 @@ pub const BOARDS: &[Board] = &[
 pub const CHIPS: &[Chip] = &[
     Chip {
         name: "esp32",
+        family: Family::Esp,
         target: "xtensa-esp32-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "esp32c2",
+        family: Family::Esp,
         target: "riscv32imc-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c3",
+        family: Family::Esp,
         target: "riscv32imc-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c5",
+        family: Family::Esp,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c6",
+        family: Family::Esp,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32c61",
+        family: Family::Esp,
         target: "riscv32imac-unknown-none-elf",
         toolchain: Toolchain::Workspace,
         build_std: false,
     },
     Chip {
         name: "esp32s2",
+        family: Family::Esp,
         target: "xtensa-esp32s2-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
     },
     Chip {
         name: "esp32s3",
+        family: Family::Esp,
         target: "xtensa-esp32s3-none-elf",
         toolchain: Toolchain::Esp,
         build_std: true,
+    },
+    Chip {
+        name: "rp2350",
+        family: Family::Rp2350,
+        target: "thumbv8m.main-none-eabihf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
     },
 ];
 
@@ -348,6 +396,34 @@ impl Bloat {
     pub fn into_inner(self) -> Vec<CrateSize> {
         self.crates
     }
+}
+
+/// The parts of `cargo metadata` that name the workspace members.
+#[derive(serde::Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(serde::Deserialize)]
+struct Package {
+    name: String,
+}
+
+/// The workspace members in `cargo metadata --no-deps` output that also appear
+/// in `cargo tree --prefix none` output, whose lines start with a crate name.
+fn linked_members(metadata: &str, tree: &str) -> Result<Vec<String>> {
+    let metadata: Metadata = serde_json::from_str(metadata).context("cargo metadata JSON")?;
+    let linked: HashSet<_> = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+
+    Ok(metadata
+        .packages
+        .into_iter()
+        .map(|package| package.name)
+        .filter(|name| linked.contains(name.as_str()))
+        .collect())
 }
 
 /// Looks up a board by name.
@@ -393,11 +469,11 @@ impl Target {
         }
     }
 
-    /// The chip vendor; bare chips are all Espressif.
+    /// The chip family the target belongs to.
     pub fn family(&self) -> Family {
         match self {
             Target::Board(board) => board.family,
-            Target::Chip(_) => Family::Esp,
+            Target::Chip(chip) => chip.family,
         }
     }
 
@@ -423,11 +499,18 @@ impl Target {
             arguments.push("--lib".into());
         }
 
-        arguments.extend([
+        arguments.extend(self.feature_args());
+        arguments
+    }
+
+    /// The cargo arguments that select the base feature, plus `build-std`
+    /// where the target needs it.
+    fn feature_args(&self) -> Vec<String> {
+        let mut arguments = vec![
             "--no-default-features".into(),
             "--features".into(),
             self.feature().into(),
-        ]);
+        ];
 
         if self.build_std() {
             arguments.push("-Z".into());
@@ -435,6 +518,42 @@ impl Target {
         }
 
         arguments
+    }
+
+    /// The cargo arguments that document the firmware and every workspace
+    /// crate linked into it.
+    ///
+    /// The crates come from the dependency graph, so host tools and the
+    /// crates of other platforms are left out without having to be listed.
+    pub fn doc_selection_args(&self, sh: &Shell) -> Result<Vec<String>> {
+        let toolchain = self.toolchain().cargo_arg();
+        let triple = self.triple();
+        let features = self.feature_args();
+        let package = self.family().package();
+        let format = "{p}";
+
+        let metadata = cmd!(
+            sh,
+            "cargo {toolchain...} metadata --no-deps --format-version 1"
+        )
+        .quiet()
+        .read()
+        .context("cargo metadata failed")?;
+        let tree = cmd!(
+            sh,
+            "cargo {toolchain...} tree --target {triple} -p {package} {features...} -e normal --prefix none --format {format}"
+        )
+        .quiet()
+        .read()
+        .context("cargo tree failed")?;
+
+        let mut arguments = vec!["--target".into(), triple.into(), "--lib".into()];
+        for package in linked_members(&metadata, &tree)? {
+            arguments.push("-p".into());
+            arguments.push(package);
+        }
+        arguments.extend(self.feature_args());
+        Ok(arguments)
     }
 
     /// The rust target triple.
@@ -470,12 +589,15 @@ impl Target {
     }
 
     /// The cargo arguments that select the HIL test crate for this target.
-    pub fn hil_selection_args(&self) -> Vec<String> {
+    ///
+    /// `None` if the family has no such tests.
+    pub fn hil_selection_args(&self) -> Option<Vec<String>> {
+        let package = self.family().hil_package()?;
         let mut arguments = vec![
             "--target".into(),
             self.triple().into(),
             "-p".into(),
-            "ssh-stamp-esp32-hil".into(),
+            package.into(),
             "--release".into(),
             "--no-default-features".into(),
             "--features".into(),
@@ -491,7 +613,7 @@ impl Target {
             arguments.push("panic-abort-tests".into());
         }
 
-        arguments
+        Some(arguments)
     }
 
     /// The environment variable that overrides the cargo runner.
@@ -664,9 +786,15 @@ impl Board {
         }
     }
 
+    /// The `espflash` arguments that select the partition table, if any.
+    pub fn partition_args(&self) -> Vec<String> {
+        self.partitions
+            .map_or_default(|table| vec!["--partition-table".into(), table.into()])
+    }
+
     /// The UART pins from the board's TOML definition.
     pub fn uart_pins(&self) -> Result<UartPins> {
-        Ok(BoardToml::from_workspace(self.name)?.uarts_pins())
+        Ok(BoardToml::from_workspace(self)?.uarts_pins())
     }
 }
 
@@ -683,13 +811,10 @@ impl BoardToml {
     }
 
     /// Create the board configuration from the workspace definition.
-    pub fn from_workspace(name: &str) -> Result<BoardToml> {
+    pub fn from_workspace(board: &Board) -> Result<BoardToml> {
         let path = workspace_root()
-            .join("boards")
-            .join("ssh-stamp-esp")
-            .join("ssh-stamp-esp32-boards")
-            .join("boards")
-            .join(format!("{name}.toml"));
+            .join(board.family.boards_dir())
+            .join(format!("{}.toml", board.name));
         let definition = fs::read_to_string(&path)
             .with_context(|| format!("could not read {}", path.display()))?;
 
@@ -775,6 +900,31 @@ mod tests {
     fn uart_pins_from_the_board_toml() {
         let board = find("esp32c6-devkitc").unwrap();
         assert_eq!(board.uart_pins().unwrap(), UartPins { rx: 10, tx: 11 });
+
+        for board in BOARDS {
+            assert!(board.uart_pins().is_ok(), "{}", board.name);
+        }
+    }
+
+    #[test]
+    fn families_select_their_own_packages() {
+        let rp2350 = Target::find("w6300-evb-pico2").unwrap();
+        assert!(
+            rp2350
+                .selection_args()
+                .iter()
+                .any(|arg| arg == "ssh-stamp-rp2350")
+        );
+        assert!(rp2350.hil_selection_args().is_none());
+
+        let esp32 = Target::find("esp32c6").unwrap();
+        assert!(
+            esp32
+                .hil_selection_args()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "ssh-stamp-esp32-hil")
+        );
     }
 
     #[test]
@@ -798,6 +948,41 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "--lib"));
         assert!(args.ends_with(&["-Z".into(), "build-std=core,alloc".into()]));
         assert_eq!(Target::find("esp32c3"), Some(Target::Chip(&CHIPS[2])));
+    }
+
+    #[test]
+    fn linked_members_skip_unlinked_and_external_crates() {
+        let metadata = serde_json::json!({
+            "packages": [
+                { "name": "xtask" },
+                { "name": "ssh-stamp" },
+                { "name": "ssh-stamp-hal" },
+            ],
+        });
+        let tree = "ssh-stamp v1.0.4 (/src)\nheapless v0.9.1\n\
+                    ssh-stamp-hal v1.0.4 (/src/hal)\nssh-stamp-hal v1.0.4 (/src/hal) (*)";
+        assert_eq!(
+            linked_members(&metadata.to_string(), tree).unwrap(),
+            ["ssh-stamp", "ssh-stamp-hal"]
+        );
+    }
+
+    /// Without its table an ESP32 board has no `app_config` partition, and the
+    /// firmware refuses to boot.
+    #[test]
+    fn esp_boards_flash_their_partition_table() {
+        let config = fs::read_to_string(workspace_root().join(".cargo/config.toml")).unwrap();
+        let config: toml::Table = toml::from_str(&config).unwrap();
+
+        for board in BOARDS.iter().filter(|b| b.family == Family::Esp) {
+            let table = board.partitions.expect(board.name);
+            let runner = config["target"][board.target]["runner"].as_str().unwrap();
+            assert!(
+                runner.contains(&format!("--partition-table {table}")),
+                "{}: {runner}",
+                board.name
+            );
+        }
     }
 
     #[test]

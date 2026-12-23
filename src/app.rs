@@ -23,6 +23,7 @@ use embassy_time::{Duration, with_timeout};
 use heapless::String;
 use log::{debug, error, info, warn};
 use ssh_stamp_hal::{BandMode, WifiApConfigStatic};
+use sunset::SignKey;
 use sunset_async::SunsetMutex;
 #[cfg(feature = "mem-probe")]
 use {
@@ -104,6 +105,22 @@ pub async fn prepare_ap_config<P: PlatformServices>(
         band,
         mac,
     })
+}
+
+/// Forgets the stored station network and resets, for when it cannot be
+/// joined: the next boot comes up as an access point, so the device stays
+/// reachable.
+pub async fn fall_back_to_ap<P: PlatformServices>(
+    config: &SunsetMutex<SSHStampConfig>,
+    platform: &P,
+) -> ! {
+    let mut guard = config.lock().await;
+    guard.wifi_sta_ssid = String::new();
+    if platform.save_config(&guard).await.is_err() {
+        error!("Could not save the config, the next boot will try the same network");
+    }
+    warn!("Station Mode failed to connect. Rebooting into Access Point mode...");
+    platform.reset();
 }
 
 /// Logs the access point credentials.
@@ -279,4 +296,24 @@ fn generate_wifi_password() -> Result<String<63>, sunset::Error> {
         let _ = pw.push(WIFI_PASSWORD_CHARS[(byte as usize) % 62] as char);
     }
     Ok(pw)
+}
+
+/// Log the SSH host key fingerprint so it can be verified out-of-band on
+/// first connection.
+///
+/// Public because platforms without `WiFi` (wired Ethernet ports) never
+/// call [`prepare_ap_config`], but still want the fingerprint at boot.
+pub fn print_hostkey_fingerprint(hostkey: &SignKey) {
+    match hostkey {
+        SignKey::Ed25519(_) => {
+            let pubkey = hostkey.pubkey();
+            match pubkey.fingerprint() {
+                Ok(fp) => info!("SSH hostkey fingerprint: {fp}"),
+                Err(e) => warn!("Failed to compute fingerprint: {e:?}"),
+            }
+        }
+        SignKey::AgentEd25519(_) => {
+            warn!("Unsupported key type for fingerprint");
+        }
+    }
 }

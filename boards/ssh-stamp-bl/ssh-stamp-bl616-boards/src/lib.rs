@@ -7,8 +7,8 @@
 //! Board definitions live in `boards/*.toml` (one file per board, containing
 //! pin mappings and an optional documentation URL). The `build.rs` reads
 //! those TOML files and generates all Rust code — board structs, the
-//! [`take_uart_pins!`] macro and the [`select_board!`] macro — into
-//! `OUT_DIR/boards_gen.rs`, which is included here.
+//! [`take_uart_pins!`] and [`take_uart_mux!`] macros and the
+//! [`select_board!`] macro — into `OUT_DIR/boards_gen.rs`, included here.
 //!
 //! The TOML files are the single source of truth for pin numbers. No human
 //! writes or edits the generated Rust code.
@@ -24,15 +24,5 @@
 //! features have matching TOML files, and the board shows up in the catalog
 //! above on the next `cargo doc`.
 #![no_std]
-
-/// Board identification trait.
-///
-/// Each board struct generated from `boards/*.toml` implements this trait.
-/// The `NAME` const is the board's filename (without `.toml`), used for
-/// boot-time logging.
-pub trait Board {
-    /// Human-readable board name (e.g. `"sipeed-m0s-dock"`).
-    const NAME: &'static str;
-}
 
 include!(concat!(env!("OUT_DIR"), "/boards_gen.rs"));

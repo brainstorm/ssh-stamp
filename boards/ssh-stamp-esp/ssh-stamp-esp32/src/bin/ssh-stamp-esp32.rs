@@ -28,15 +28,11 @@
 extern crate alloc;
 
 use embassy_executor::Spawner;
-use heapless::String;
 use log::{debug, error, warn};
 use ssh_stamp::config::{SSHStampConfig, UartPins};
-use ssh_stamp::platform::PlatformServices;
-use ssh_stamp::store;
 use ssh_stamp::{
     app,
     mem_probe::{self, Checkpoint},
-    settings::DEFAULT_IP,
 };
 #[cfg(feature = "can")]
 use ssh_stamp_esp32::{BufferedCan, CAN_BUF, EspCanPins, can_task};
@@ -81,27 +77,21 @@ async fn main(spawner: Spawner) -> ! {
     // On first boot this mints the SSH host key and the WiFi PSK from the
     // boot time entropy source started in `boot!`.
     debug!("Loading config");
-    let flash_config = {
-        let Some(flash_storage_guard) = flash::get_flash_n_buffer() else {
-            panic!("Could not acquire flash storage lock");
-        };
-        let mut fb = flash_storage_guard.lock().await;
-        let Ok((mut config_flash, buf)) = fb.config_flash() else {
-            panic!("No usable app_config partition in the partition table");
-        };
-        store::load_or_create(&mut config_flash, buf, mac_address(), uart_pins)
-    }
-    // Deliberately fatal. `load_or_create` only errors when a config *is*
-    // present but fails its version or integrity check; recreating one there
-    // would regenerate the host key (breaking client host-key pinning) and
-    // reopen the unauthenticated first-login window. Refusing to boot is the
-    // safe side of that trade. Recover by erasing the config sector, e.g.
-    // `espflash erase-region 0x9000 0x1000`, which makes the next boot mint a
-    // fresh config.
-    .expect(
-        "Stored config is present but invalid; refusing to overwrite it. \
-         Erase the config sector (espflash erase-region 0x9000 0x1000) to reprovision.",
-    );
+    let flash_config = flash::CONFIG_STORE
+        .load_or_create(mac_address(), uart_pins)
+        .await
+        // Deliberately fatal. `load_or_create` only errors when a config *is*
+        // present but fails its version or integrity check; recreating one there
+        // would regenerate the host key (breaking client host-key pinning) and
+        // reopen the unauthenticated first-login window. Refusing to boot is the
+        // safe side of that trade. Recover by erasing the config sector, e.g.
+        // `espflash erase-region 0x9000 0x1000`, which makes the next boot mint a
+        // fresh config.
+        .expect(
+            "Could not load the config. If the stored one is invalid, erase the config sector \
+         (espflash erase-region 0x9000 0x1000) to reprovision; if the app_config partition \
+         is missing, flash with partitions.csv.",
+        );
 
     // Line settings for the bridge; the UART task is configured with them
     // below, so `SSH_STAMP_UART_*` changes take effect on the next boot.
@@ -155,24 +145,18 @@ async fn main(spawner: Spawner) -> ! {
 
     // `bring_up()` hands the boot time entropy source over to the radio as
     // it starts it.
-    let mut wifi = EspWifi::new(spawner, peripherals.WIFI, boot_entropy, DEFAULT_IP);
+    let ipv4_static = config.lock().await.ipv4_static.clone();
+    let mut wifi = EspWifi::new(spawner, peripherals.WIFI, boot_entropy, ipv4_static);
     wifi.configure_ap(ap_config)
         .expect("Failed to configure AP");
 
-    let stack = wifi.bring_up().await;
-    match stack {
-        Ok(_) => (),
-        Err(ref e) => {
-            warn!("Failed to bring up WiFi");
-            if let HalError::Wifi(WifiError::StationMode) = e {
-                let mut config_guard = config.lock().await;
-                config_guard.wifi_sta_ssid = String::<32>::new();
-                let _ = platform.save_config(&config_guard).await;
-                warn!("Station Mode failed to connect. Rebooting into Access Point mode...");
-                platform.reset();
-            }
+    let stack = match wifi.bring_up().await {
+        Ok(stack) => stack,
+        Err(HalError::Wifi(WifiError::StationMode)) => {
+            app::fall_back_to_ap(config, &platform).await
         }
-    }
+        Err(e) => panic!("Failed to bring up WiFi: {e:?}"),
+    };
 
     mem_probe::checkpoint(Checkpoint::WifiUp);
     bench::log_heap("wifi_up");
@@ -188,7 +172,7 @@ async fn main(spawner: Spawner) -> ! {
         "no entropy source active after WiFi came up"
     );
 
-    if let Err(e) = app::run_app(stack.unwrap(), uart_buf, config, &platform).await {
+    if let Err(e) = app::run_app(stack, uart_buf, config, &platform).await {
         error!("run_app exited with error: {e}");
     }
 

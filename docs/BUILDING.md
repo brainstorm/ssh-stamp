@@ -30,6 +30,15 @@ espup install
 source $HOME/export-esp.sh
 ```
 
+The RP2350 boards use a different flasher and no extra toolchain:
+
+```
+cargo install probe-rs-tools --locked   # SWD flashing + logs
+```
+
+See [`ssh-stamp-rp2350/README.md`](../ssh-stamp-rp2350/README.md) for
+flashing them over USB, without a debug probe.
+
 ## Building
 
 Name either a **board** (builds the firmware binary) or a library only **chip**
@@ -64,6 +73,14 @@ configured per target triple in `.cargo/config.toml`):
 cargo xtask esp32c6-devkitc run --release
 ```
 
+To get the files a release ships instead, a `.bin` for `espflash` or a
+`.uf2` for the RP2350's USB bootloader (the BL616 gets a slot image and its
+bootloader):
+
+```
+cargo xtask image --board w6300-evb-pico2 -o release-assets
+```
+
 ## The BL616 port
 
 The Bouffalo BL616 port lives in [`boards/ssh-stamp-bl`](../boards/ssh-stamp-bl/README.md),
@@ -79,9 +96,10 @@ cargo xtask esp32c6-devkitc build --release    # one CI job per board and chip
 cargo xtask esp32c6-devkitc clippy --release -- -D warnings
 cargo clippy -p xtask --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask --exclude bflb-isp
+cargo xtask esp32c6-devkitc doc --no-deps
 cargo test              # host-side crates, scoped by workspace default-members
 cargo fmt --all --manifest-path boards/ssh-stamp-bl/Cargo.toml -- --check
+cargo test --manifest-path boards/ssh-stamp-bl/Cargo.toml -p ssh-stamp-bl616-boot --lib
 RUSTFLAGS='-C force-frame-pointers --cfg getrandom_backend="extern_impl"' \
   cargo publish --workspace --dry-run --target riscv32imac-unknown-none-elf
 ```

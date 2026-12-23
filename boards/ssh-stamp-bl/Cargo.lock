@@ -942,9 +942,9 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "esp-config"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fcd577a122ec917691f6820a3df54388ecebc750f071b060f5e83707bc415512"
+checksum = "148808e2a80179f9e5b27415e550305bbeb587ece926fa3c30222c8cae94625c"
 dependencies = [
  "document-features",
  "esp-metadata-generated",
@@ -955,9 +955,12 @@ dependencies = [
 
 [[package]]
 name = "esp-metadata-generated"
-version = "0.5.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "911aadae41ec99104efa865bd0b6e486b4b735999f9b571963748a46d16495ab"
+checksum = "a2f9af13bb77c04aff7e7baea05f315a4175187b39c4f501531bad0f9b251c70"
+dependencies = [
+ "somni-template",
+]
 
 [[package]]
 name = "fiat-crypto"
@@ -1821,6 +1824,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ba0fb59df288988d1f80eab8a0a32b18222e87b48d07b065c2f69cfc54d946c"
 
 [[package]]
+name = "somni-template"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f39bb07107650fb128f05f033a97212e946a3c0625cc729c97ed586bf7f226a3"
+dependencies = [
+ "somni-expr",
+ "somni-parser",
+]
+
+[[package]]
 name = "spinning_top"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1902,6 +1915,9 @@ dependencies = [
  "cfg-if",
  "digest 0.10.7",
  "ed25519-dalek",
+ "edge-dhcp",
+ "edge-nal",
+ "edge-nal-embassy",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",
@@ -1915,6 +1931,7 @@ dependencies = [
  "heapless 0.9.4",
  "hex",
  "hmac 0.12.1",
+ "linked_list_allocator",
  "log",
  "pastey 0.1.1",
  "portable-atomic",
@@ -1925,6 +1942,7 @@ dependencies = [
  "ssh-key",
  "ssh-stamp-hal",
  "ssh-stamp-ota",
+ "static_cell",
  "subtle",
  "sunset",
  "sunset-async",
@@ -1938,20 +1956,16 @@ version = "1.0.4"
 dependencies = [
  "bl-hal",
  "critical-section",
- "edge-dhcp",
- "edge-nal",
- "edge-nal-embassy",
  "embassy-executor",
- "embassy-futures",
  "embassy-net",
  "embassy-sync 0.8.0",
  "embassy-time",
  "embassy-usb",
  "embassy-usb-logger",
+ "embedded-io-async 0.7.0",
  "embedded-storage",
  "getrandom",
  "heapless 0.9.4",
- "linked_list_allocator",
  "log",
  "riscv-rt",
  "ssh-stamp",
@@ -1961,7 +1975,6 @@ dependencies = [
  "static_cell",
  "sunset",
  "sunset-async",
- "zeroize",
 ]
 
 [[package]]
@@ -1969,7 +1982,7 @@ name = "ssh-stamp-bl616-boards"
 version = "1.0.4"
 dependencies = [
  "serde",
- "toml",
+ "ssh-stamp-board-codegen",
 ]
 
 [[package]]
@@ -1983,12 +1996,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ssh-stamp-board-codegen"
+version = "1.0.4"
+dependencies = [
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "ssh-stamp-hal"
 version = "1.0.4"
 dependencies = [
  "embassy-net",
  "embassy-sync 0.8.0",
  "heapless 0.9.4",
+ "zeroize",
 ]
 
 [[package]]
@@ -1996,6 +2018,7 @@ name = "ssh-stamp-ota"
 version = "1.0.4"
 dependencies = [
  "clap",
+ "embedded-storage",
  "log",
  "sha2 0.10.9",
  "ssh-stamp-hal",

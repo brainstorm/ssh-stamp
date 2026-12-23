@@ -85,7 +85,7 @@ impl PlatformServices for Bl616Platform {
     type OtaWriter = Bl616OtaWriter;
 
     async fn save_config(&self, config: &SSHStampConfig) -> Result<(), HalError> {
-        flash::save(config).await
+        flash::CONFIG_STORE.save(config).await
     }
 
     fn reset(&self) -> ! {

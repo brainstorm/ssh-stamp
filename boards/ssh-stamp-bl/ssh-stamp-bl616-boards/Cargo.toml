@@ -18,7 +18,7 @@ publish = false
 board-sipeed-m0s-dock = []
 
 [build-dependencies]
-toml = "0.8"
+ssh-stamp-board-codegen = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 
 [lints]

@@ -1,0 +1,99 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "ssh-stamp-rp2350"
+authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
+description = "RP2350 / Pico 2 port of ssh-stamp, Ethernet via WIZnet W6300 (W6300-EVB-Pico2)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Not published yet: the hardened embassy-net-wiznet is wired in through the
+# workspace's `[patch.crates-io]`, which does not apply to a published crate,
+# so a crates.io build would get the unpatched driver.
+publish = false
+
+# The binary brings up wired Ethernet over the W6300, the only network
+# interface this port drives so far. The library builds without it.
+[[bin]]
+name = "ssh-stamp-rp2350"
+path = "src/bin/ssh-stamp-rp2350.rs"
+required-features = ["w6300"]
+
+[dependencies]
+ssh-stamp = { workspace = true, features = ["heap"] }
+ssh-stamp-hal = { workspace = true }
+ssh-stamp-rp2350-boards = { path = "../ssh-stamp-rp2350-boards", optional = true }
+
+embassy-sync = { workspace = true }
+# Each platform crate picks its own executor arch; the workspace dep is
+# feature-free so the platforms do not collide in the feature unifier.
+embassy-executor = { workspace = true, features = [
+    "platform-cortex-m",
+    "executor-thread",
+] }
+embassy-time = { workspace = true }
+embassy-futures = { workspace = true }
+embassy-net = { workspace = true }
+
+# W6300 MACRAW driver. Upstream is single-SPI only; the quad-SPI request
+# is embassy-rs/embassy#4662 (PR #5809), still open at time of writing.
+embassy-net-wiznet = { version = "0.3", optional = true }
+
+# RP2350A (Pico 2 form factor, which the W6300-EVB-Pico2 follows).
+# `critical-section-impl` supplies the global critical-section that
+# `sunset-async`'s SunsetMutex needs.
+embassy-rp = { version = "0.10", features = [
+    "rp235xa",
+    "critical-section-impl",
+    "time-driver",
+] }
+
+embedded-hal-async = "1"
+# PIO clock divider type, as embassy-rp names it.
+fixed = "1"
+embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
+
+static_cell = { workspace = true }
+log = { workspace = true }
+sunset-async = { workspace = true }
+getrandom = { version = "0.4" }
+
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+# The DRBG behind getrandom, seeded from the TRNG (see src/rng.rs).
+chacha20 = { version = "0.10", default-features = false, features = ["rng", "zeroize"] }
+sha2 = { workspace = true }
+# Wipes seed material.
+zeroize = { version = "1", default-features = false }
+
+# Logging over the Pico 2's built-in USB: no debug probe or TTL adapter
+# needed to see why the network did not come up.
+embassy-usb-logger = "0.6"
+
+[features]
+default = ["board-w6300-evb-pico2"]
+ipv6 = ["ssh-stamp/ipv6"]
+
+# Board features — select a specific PCB. Each enables the corresponding
+# board definition in ssh-stamp-rp2350-boards AND the IC feature it targets.
+board-w6300-evb-pico2 = [
+    "dep:ssh-stamp-rp2350-boards",
+    "ssh-stamp-rp2350-boards/board-w6300-evb-pico2",
+    "rp2350",
+    "w6300",
+]
+
+# IC feature — selects the chip only; activated automatically by board
+# features. embassy-rp is pinned to `rp235xa`, so it turns nothing on; it
+# names the chip so the library can be built without committing to a PCB.
+rp2350 = []
+
+# The WIZnet W6300 Ethernet controller. Boards that carry one enable it.
+w6300 = ["dep:embassy-net-wiznet", "dep:embedded-hal-bus"]
+
+[lints]
+workspace = true

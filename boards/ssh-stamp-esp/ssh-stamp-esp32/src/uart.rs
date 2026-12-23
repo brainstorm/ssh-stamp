@@ -11,148 +11,22 @@
 
 //! UART implementation for ESP32 family.
 //!
-//! Provides [`BufferedUart`] — a software-buffered, async, full-duplex UART
-//! satisfying [`ssh_stamp::serial::BufferedSerial`]. The bridge can poll the
-//! same UART from two futures (TX and RX) concurrently because both sides
-//! take `&self`.
-
-use core::future::Future;
+//! Configures the hardware and pumps it through the shared [`BufferedUart`].
 
 use embassy_executor::SendSpawner;
-use embassy_sync::pipe::TryWriteError;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, pipe::Pipe};
-use esp_hal::Async;
 use esp_hal::gpio::AnyPin;
 #[cfg(feature = "bench-loopback")]
 use esp_hal::gpio::Flex;
 use esp_hal::peripherals::UART1;
 use esp_hal::uart::{Config, DataBits, Parity, RxConfig, StopBits, Uart};
-use portable_atomic::{AtomicUsize, Ordering};
-use ssh_stamp::serial::BufferedSerial;
+pub use ssh_stamp::uart::BufferedUart;
 use ssh_stamp_hal::{Parity as LineParity, UartParams};
 use static_cell::StaticCell;
 
-const INWARD_BUF_SZ: usize = 512;
-const OUTWARD_BUF_SZ: usize = 256;
-const UART_BUF_SZ: usize = 64;
-
 /// The ESP32 UART peripherals reject anything above 5 Mbaud.
 const MAX_BAUD: u32 = 5_000_000;
-
-/// Bidirectional pipe buffer for UART communications.
-pub struct BufferedUart {
-    outward: Pipe<CriticalSectionRawMutex, OUTWARD_BUF_SZ>,
-    inward: Pipe<CriticalSectionRawMutex, INWARD_BUF_SZ>,
-    dropped_rx_bytes: AtomicUsize,
-}
-
-impl BufferedUart {
-    #[must_use]
-    pub fn new() -> Self {
-        BufferedUart {
-            outward: Pipe::new(),
-            inward: Pipe::new(),
-            dropped_rx_bytes: AtomicUsize::from(0),
-        }
-    }
-
-    /// Transfer data between UART hardware and internal buffers.
-    ///
-    /// This should be awaited from an Embassy task run in an `InterruptExecutor`
-    /// for lower latency.
-    pub async fn run(&self, uart: Uart<'_, Async>) {
-        let (mut uart_rx, mut uart_tx) = uart.split();
-        let mut rx_buf = [0u8; UART_BUF_SZ];
-        let mut tx_buf = [0u8; UART_BUF_SZ];
-
-        loop {
-            use embassy_futures::select::select;
-
-            let rd_from = async {
-                loop {
-                    let Ok(n) = uart_rx.read_async(&mut rx_buf).await else {
-                        continue;
-                    };
-
-                    let mut rx_slice = &rx_buf[..n];
-
-                    while !rx_slice.is_empty() {
-                        rx_slice = match self.inward.try_write(rx_slice) {
-                            Ok(w) => &rx_slice[w..],
-                            Err(TryWriteError::Full) => {
-                                let mut drop_buf = [0u8; UART_BUF_SZ];
-                                let dropped = self
-                                    .inward
-                                    .try_read(&mut drop_buf[..rx_slice.len()])
-                                    .unwrap_or(0);
-                                let _ = self.dropped_rx_bytes.fetch_update(
-                                    Ordering::Relaxed,
-                                    Ordering::Relaxed,
-                                    |d| Some(d.saturating_add(dropped)),
-                                );
-                                rx_slice
-                            }
-                        };
-                    }
-                }
-            };
-
-            let rd_to = async {
-                loop {
-                    let n = self.outward.read(&mut tx_buf).await;
-
-                    // This must take into consideration the length returned by `write_async`,
-                    // as it may be less than the full buffer. Follow-up loop iterations
-                    // then write any remainder.
-                    let mut tx_slice = &tx_buf[..n];
-                    while !tx_slice.is_empty() {
-                        let Ok(written) = uart_tx.write_async(tx_slice).await else {
-                            break;
-                        };
-
-                        tx_slice = &tx_slice[written..];
-                    }
-                }
-            };
-
-            select(rd_from, rd_to).await;
-        }
-    }
-
-    pub async fn read(&self, buf: &mut [u8]) -> usize {
-        self.inward.read(buf).await
-    }
-
-    pub async fn write(&self, buf: &[u8]) {
-        self.outward.write_all(buf).await;
-    }
-
-    /// Number of bytes the RX side dropped since the last call. Resets the counter.
-    pub fn check_dropped_bytes(&self) -> usize {
-        self.dropped_rx_bytes.swap(0, Ordering::Relaxed)
-    }
-}
-
-impl Default for BufferedUart {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl BufferedSerial for BufferedUart {
-    fn read(&self, buf: &mut [u8]) -> impl Future<Output = usize> {
-        BufferedUart::read(self, buf)
-    }
-
-    fn write(&self, buf: &[u8]) -> impl Future<Output = ()> {
-        BufferedUart::write(self, buf)
-    }
-
-    fn check_dropped_bytes(&self) -> usize {
-        BufferedUart::check_dropped_bytes(self)
-    }
-}
 
 /// UART pins configuration.
 ///
@@ -235,7 +109,8 @@ pub async fn uart_task(
     #[cfg(not(feature = "bench-loopback"))]
     let uart = uart.with_rx(pins.rx).with_tx(pins.tx).into_async();
 
-    uart_buf.run(uart).await;
+    let (rx, tx) = uart.split();
+    uart_buf.run(rx, tx).await;
 }
 
 /// Creates the [`BufferedUart`] singleton and spawns [`uart_task`] on the

@@ -26,11 +26,9 @@
 //! [`bl_hal::flash::Flash::new_xip_outside_image`], which restores XIP around
 //! every erase and write and refuses any that would touch the running image.
 //!
-//! [`ssh_stamp::store`] addresses the config at the fixed logical range
-//! `CONFIG_OFFSET..CONFIG_OFFSET + CONFIG_AREA_SIZE`, which on this part would
-//! land inside the bootloader. [`ConfigWindow`] maps that range onto the real
-//! sector and refuses anything outside it, so a store bug cannot reach the
-//! images.
+//! The config sector is reached through the shared [`ConfigWindow`], so a
+//! store bug cannot reach the images. The store, its scratch buffer and the
+//! singleton are the shared [`ssh_stamp::store`] ones.
 //!
 //! # Updates
 //!
@@ -41,120 +39,30 @@
 //! up. An image that resets before then is rolled back.
 
 use bl_hal::Peri;
-use bl_hal::flash::{Error as FlashError, Flash};
+use bl_hal::flash::Flash;
 use bl_hal::peripherals::FLASH;
 use core::sync::atomic::{AtomicU32, Ordering};
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
-use embedded_storage::nor_flash::{
-    ErrorType, NorFlash, NorFlashError, NorFlashErrorKind, ReadNorFlash,
-};
+use embedded_storage::nor_flash::{NorFlash, ReadNorFlash};
 use log::{error, info};
-use ssh_stamp::config::{SSHStampConfig, UartPins};
-use ssh_stamp::store::{self, CONFIG_AREA_SIZE, CONFIG_OFFSET};
+use ssh_stamp::store::{ConfigStore, ConfigStoreCell, ConfigWindow};
 use ssh_stamp_bl616_boot::{self as boot, SLOT_SIZE, Slot};
 use ssh_stamp_hal::{FlashError as HalFlashError, HalError};
+use sunset_async::SunsetMutex;
 
 /// The flash `memory.x` lays the image out for.
 const FLASH_SIZE: u32 = 4 * 1024 * 1024;
-/// Start of the config sector: the last 4 KiB of flash.
-pub const CONFIG_SECTOR: u32 = FLASH_SIZE - AREA_SIZE;
-
-/// `CONFIG_OFFSET` and `CONFIG_AREA_SIZE` as `u32`, tied to the store's values.
-const LOGICAL_BASE: u32 = 0x9000;
-const AREA_SIZE: u32 = 4096;
-const _: () = assert!(LOGICAL_BASE as usize == CONFIG_OFFSET);
-const _: () = assert!(AREA_SIZE as usize == CONFIG_AREA_SIZE);
-const _: () = assert!(CONFIG_AREA_SIZE.is_multiple_of(Flash::ERASE_SIZE));
 /// [`Flash::ERASE_SIZE`] as `u32`.
 const SECTOR: u32 = 4096;
 const _: () = assert!(SECTOR as usize == Flash::ERASE_SIZE);
+/// Start of the config sector: the last 4 KiB of flash.
+pub const CONFIG_SECTOR: u32 = FLASH_SIZE - SECTOR;
 
-/// The config sector, seen at the store's logical addresses.
-pub struct ConfigWindow<'a> {
-    flash: &'a mut Flash<'static>,
-}
+/// The config sector, through the shared window.
+pub type ConfigFlash = ConfigWindow<Flash<'static>>;
 
-impl ConfigWindow<'_> {
-    /// Maps a logical `offset..offset + len` onto the config sector.
-    fn translate(offset: u32, len: usize) -> Result<u32, WindowError> {
-        let len = u32::try_from(len).map_err(|_| WindowError::OutOfBounds)?;
-        let end = offset.checked_add(len).ok_or(WindowError::OutOfBounds)?;
-        if offset < LOGICAL_BASE || end > LOGICAL_BASE + AREA_SIZE {
-            return Err(WindowError::OutOfBounds);
-        }
-        Ok(CONFIG_SECTOR + (offset - LOGICAL_BASE))
-    }
-}
-
-/// An access outside the config sector, or an error from the flash.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WindowError {
-    OutOfBounds,
-    Flash(FlashError),
-}
-
-impl NorFlashError for WindowError {
-    fn kind(&self) -> NorFlashErrorKind {
-        match self {
-            WindowError::OutOfBounds => NorFlashErrorKind::OutOfBounds,
-            WindowError::Flash(e) => e.kind(),
-        }
-    }
-}
-
-impl ErrorType for ConfigWindow<'_> {
-    type Error = WindowError;
-}
-
-impl ReadNorFlash for ConfigWindow<'_> {
-    const READ_SIZE: usize = 1;
-
-    fn read(&mut self, offset: u32, bytes: &mut [u8]) -> Result<(), Self::Error> {
-        let at = Self::translate(offset, bytes.len())?;
-        self.flash.read(at, bytes).map_err(WindowError::Flash)
-    }
-
-    fn capacity(&self) -> usize {
-        CONFIG_OFFSET + CONFIG_AREA_SIZE
-    }
-}
-
-impl NorFlash for ConfigWindow<'_> {
-    const WRITE_SIZE: usize = 1;
-    const ERASE_SIZE: usize = Flash::ERASE_SIZE;
-
-    fn erase(&mut self, from: u32, to: u32) -> Result<(), Self::Error> {
-        let len = to.checked_sub(from).ok_or(WindowError::OutOfBounds)?;
-        let at = Self::translate(from, len as usize)?;
-        self.flash.erase(at, at + len).map_err(WindowError::Flash)
-    }
-
-    fn write(&mut self, offset: u32, bytes: &[u8]) -> Result<(), Self::Error> {
-        let at = Self::translate(offset, bytes.len())?;
-        self.flash.write(at, bytes).map_err(WindowError::Flash)
-    }
-}
-
-/// The flash and the scratch buffer the config store encodes into.
-struct ConfigStore {
-    flash: Flash<'static>,
-    buf: [u8; CONFIG_AREA_SIZE],
-}
-
-impl ConfigStore {
-    fn window(&mut self) -> (ConfigWindow<'_>, &mut [u8; CONFIG_AREA_SIZE]) {
-        (
-            ConfigWindow {
-                flash: &mut self.flash,
-            },
-            &mut self.buf,
-        )
-    }
-}
-
-/// Serialised access: the flash is also where the code runs from.
-static STORE: Mutex<CriticalSectionRawMutex, Option<ConfigStore>> = Mutex::new(None);
+/// This port's config store, also the update functions' way to the flash.
+/// Access is serialised: the flash is also where the code runs from.
+pub static CONFIG_STORE: ConfigStoreCell<ConfigFlash> = ConfigStoreCell::new();
 
 /// Take over the flash. Call once, early in boot.
 ///
@@ -162,7 +70,7 @@ static STORE: Mutex<CriticalSectionRawMutex, Option<ConfigStore>> = Mutex::new(N
 ///
 /// [`HalError::Flash`] if the boot ROM left no usable flash description, or
 /// the flash is smaller than the layout in `memory.x` assumes.
-pub async fn init(flash: Peri<'static, FLASH>) -> Result<(), HalError> {
+pub fn init(flash: Peri<'static, FLASH>) -> Result<(), HalError> {
     let flash = Flash::new_xip_outside_image(flash).map_err(|e| {
         error!("flash: {e:?}");
         HalError::Flash(HalFlashError::InternalError)
@@ -178,45 +86,15 @@ pub async fn init(flash: Peri<'static, FLASH>) -> Result<(), HalError> {
         Some(slot) => info!("flash: running from slot {slot:?}"),
         None => info!("flash: not started by the bootloader, updates are off"),
     }
-    *STORE.lock().await = Some(ConfigStore {
-        flash,
-        buf: [0; CONFIG_AREA_SIZE],
-    });
+    CONFIG_STORE.init(ConfigWindow::new(flash, CONFIG_SECTOR));
     Ok(())
 }
 
-/// Load the stored config, or mint and store a fresh one on blank flash.
-///
-/// # Errors
-///
-/// [`HalError::Flash`] before [`init`], and [`HalError::Config`] when a config
-/// is present but fails its version or integrity check. That one is
-/// deliberately not recovered here: a new config would regenerate the host
-/// key, breaking client pinning and reopening the first-login window.
-pub async fn load_or_create(mac: [u8; 6], pins: UartPins) -> Result<SSHStampConfig, HalError> {
-    let mut guard = STORE.lock().await;
-    let store = guard
-        .as_mut()
-        .ok_or(HalError::Flash(HalFlashError::InternalError))?;
-    let (mut window, buf) = store.window();
-    store::load_or_create(&mut window, buf, mac, pins).map_err(|e| {
-        error!("config: {e:?}");
-        HalError::Config
-    })
-}
-
-/// Persist `config`.
-///
-/// # Errors
-///
-/// [`HalError::Flash`] before [`init`] or when the write fails.
-pub async fn save(config: &SSHStampConfig) -> Result<(), HalError> {
-    let mut guard = STORE.lock().await;
-    let store = guard
-        .as_mut()
-        .ok_or(HalError::Flash(HalFlashError::InternalError))?;
-    let (mut window, buf) = store.window();
-    store::save(&mut window, buf, config).map_err(|_| HalError::Flash(HalFlashError::Write))
+/// The store, whose [`ConfigWindow::inner_mut`] is the whole flash.
+fn store() -> Result<&'static SunsetMutex<ConfigStore<ConfigFlash>>, HalError> {
+    CONFIG_STORE
+        .get()
+        .ok_or(HalError::Flash(HalFlashError::InternalError))
 }
 
 /// The slot the firmware runs from, or `None` when something other than the
@@ -257,12 +135,10 @@ pub async fn ota_write(offset: u32, data: &[u8], erased: &AtomicU32) -> Result<(
         .filter(|&end| end <= SLOT_SIZE)
         .ok_or(HalError::Flash(HalFlashError::Write))?;
 
-    let mut guard = STORE.lock().await;
-    let store = guard
-        .as_mut()
-        .ok_or(HalError::Flash(HalFlashError::InternalError))?;
+    let mut store = store()?.lock().await;
+    let flash = store.storage_mut().inner_mut();
     if offset == 0 {
-        if !boot::may_update(&mut store.flash, running).unwrap_or(false) {
+        if !boot::may_update(flash, running).unwrap_or(false) {
             error!("ota: this image is still on trial, its fallback is in slot {target:?}");
             return Err(HalError::Flash(HalFlashError::Write));
         }
@@ -271,14 +147,12 @@ pub async fn ota_write(offset: u32, data: &[u8], erased: &AtomicU32) -> Result<(
     let erase_from = erased.load(Ordering::Relaxed);
     let erase_to = end.next_multiple_of(SECTOR);
     if erase_to > erase_from {
-        store
-            .flash
+        flash
             .erase(target.offset() + erase_from, target.offset() + erase_to)
             .map_err(|_| HalError::Flash(HalFlashError::Erase))?;
         erased.store(erase_to, Ordering::Relaxed);
     }
-    store
-        .flash
+    flash
         .write(target.offset() + offset, data)
         .map_err(|_| HalError::Flash(HalFlashError::Write))
 }
@@ -293,11 +167,9 @@ pub async fn ota_commit(len: u32) -> Result<(), HalError> {
     let target = running_slot()
         .ok_or(HalError::Flash(HalFlashError::InternalError))?
         .other();
-    let mut guard = STORE.lock().await;
-    let store = guard
-        .as_mut()
-        .ok_or(HalError::Flash(HalFlashError::InternalError))?;
-    boot::commit(&mut store.flash, target, len).map_err(|e| {
+    let mut store = store()?.lock().await;
+    let flash = store.storage_mut().inner_mut();
+    boot::commit(flash, target, len).map_err(|e| {
         error!("ota: cannot record the update: {e:?}");
         HalError::Flash(HalFlashError::Write)
     })?;
@@ -314,13 +186,9 @@ pub async fn ota_confirm() -> Result<(), HalError> {
     let Some(running) = running_slot() else {
         return Ok(());
     };
-    let mut guard = STORE.lock().await;
-    let store = guard
-        .as_mut()
-        .ok_or(HalError::Flash(HalFlashError::InternalError))?;
-    if boot::confirm(&mut store.flash, running)
-        .map_err(|_| HalError::Flash(HalFlashError::Write))?
-    {
+    let mut store = store()?.lock().await;
+    let flash = store.storage_mut().inner_mut();
+    if boot::confirm(flash, running).map_err(|_| HalError::Flash(HalFlashError::Write))? {
         info!("ota: slot {running:?} confirmed");
     }
     Ok(())

@@ -10,11 +10,10 @@
 
 use ssh_stamp::config::SSHStampConfig;
 use ssh_stamp::platform::PlatformServices;
-use ssh_stamp::store;
-use ssh_stamp_hal::{FlashError, HalError};
+use ssh_stamp_hal::HalError;
 
 use crate::EspOtaWriter;
-use crate::flash;
+use crate::flash::CONFIG_STORE;
 use crate::uart::UART_SIGNAL;
 
 /// Handle through which the app layer reaches ESP-only services.
@@ -48,14 +47,7 @@ impl PlatformServices for EspPlatform {
     }
 
     async fn save_config(&self, config: &SSHStampConfig) -> Result<(), HalError> {
-        let Some(flash_guard) = flash::get_flash_n_buffer() else {
-            return Err(HalError::Flash(FlashError::InternalError));
-        };
-        let mut fb = flash_guard.lock().await;
-        let (mut flash, buf) = fb
-            .config_flash()
-            .map_err(|_| HalError::Flash(FlashError::InternalError))?;
-        store::save(&mut flash, buf, config).map_err(|_| HalError::Flash(FlashError::Write))
+        CONFIG_STORE.save(config).await
     }
 
     fn reset(&self) -> ! {

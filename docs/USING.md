@@ -94,6 +94,15 @@ ssh -o SendEnv='SSH_STAMP_UART_*' root@192.168.4.1
 ```
 Accepted values: baud `300`-`5000000`, data bits `5`-`8`, parity `none`/`even`/`odd`, stop bits `1`/`2`. Each is persisted independently, so only the ones you send change.
 
+- To pin the device's IPv4 address (allowed on first-boot or any authenticated session):
+```
+export SSH_STAMP_IPV4="10.0.2.250/24"           # or "10.0.2.250/24,10.0.2.1" to add a gateway
+ssh -o SendEnv=SSH_STAMP_IPV4 root@192.168.4.1
+```
+The prefix is optional (`/24` when omitted) and must be `/8` to `/24`. On the WiFi access point this is the address the device serves on (its DHCP server leases `.50`-`.200` of that `/24`); in station mode and on wired boards it replaces DHCP. Send `SSH_STAMP_IPV4=dhcp` to go back to the default. The device resets after applying the change.
+
+The default itself, `192.168.4.1/24`, is a build-time setting: build with `SSH_STAMP_CONFIG_IPV4_ADDRESS=10.0.2.250/24` to change it for every device flashed from that build. Wired boards fall back to it when no DHCP server answers; a malformed value fails the build.
+
 Notes:
 - `SSH_STAMP_PUBKEY` is accepted on first-boot to add the initial admin key.
 - `SSH_STAMP_WIFI_AP_SSID` and `SSH_STAMP_WIFI_AP_PSK` may be applied while authenticated via pubkey (or on first-boot). After a successful change the device persists the settings and performs a software reset so the new WiFi settings take effect.
@@ -173,7 +182,8 @@ printed nowhere else. This is a local serial cable rather than a network peer
 
 UART, CAN and I2C pins are defined per-board in `boards/*.toml` files inside
 the board support crate of each platform. For Espressif boards that is
-[`boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards/`](../boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards). Each board feature (e.g. `board-esp32c6-devkitc`) selects a
+[`boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards/`](../boards/ssh-stamp-esp/ssh-stamp-esp32-boards/boards); for the RP2350 ones,
+[`ssh-stamp-rp2350-boards/boards/`](../ssh-stamp-rp2350-boards/boards). Each board feature (e.g. `board-esp32c6-devkitc`) selects a
 specific PCB and its pin assignments. The TOML files are the single source of
 truth — no other file in the repository hard-codes pin numbers.
 
@@ -183,7 +193,7 @@ not support yet, read the board catalog on
 locally:
 
 ```
-cargo xtask esp32c6-devkitc doc --no-deps --lib --workspace --exclude xtask
+cargo xtask esp32c6-devkitc doc --no-deps
 ```
 
 Then open the board support crate's front page,

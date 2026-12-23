@@ -7,7 +7,7 @@
 # bl-hal links riscv-rt 0.18 and esp-hal links esp-riscv-rt, and cargo allows
 # only one package per `links = "riscv-rt"` in a lockfile, so these crates
 # cannot share the root workspace with the ESP32 port. They take the
-# platform-agnostic `ssh-stamp` and `ssh-stamp-hal` crates by path, and the
+# shared `ssh-stamp*` crates by path, and the
 # lints and release profile below mirror the root workspace's.
 #
 # Build from this directory:
@@ -39,6 +39,7 @@ default_trait_access = { level = "allow", priority = 1 }
 [workspace.dependencies]
 ssh-stamp = { path = "../..", default-features = false }
 ssh-stamp-hal = { path = "../../ssh-stamp-hal" }
+ssh-stamp-board-codegen = { path = "../../ssh-stamp-board-codegen" }
 
 # A pure-Rust HAL with an embassy-net Wi-Fi driver, no vendor libraries.
 # Upstream (ArthurHeymans/bl-hal) main plus one fork commit, the `boot`
@@ -56,9 +57,7 @@ embassy-net = { version = "0.8", features = [
     "dhcpv4",
     "medium-ethernet",
 ] }
-edge-dhcp = "0.7"
-edge-nal = "0.6"
-edge-nal-embassy = "0.8"
+embedded-io-async = "0.7"
 embedded-storage = "0.3.1"
 heapless = "0.9"
 log = "0.4"

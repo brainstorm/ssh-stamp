@@ -57,8 +57,10 @@
 //!    the platform, and provide a `getrandom` backend for a true
 //!    random source, see `ssh-stamp-esp32-entropy`.
 //! 4. In the binary, mirror the ESP32 boot flow: bring up peripherals, load
-//!    config via `ssh-stamp::store::load_or_create`, spawn the UART task,
-//!    bring up the network, call `ssh-stamp::app::run_app`.
+//!    config, spawn the UART task, bring up the network, call
+//!    `ssh-stamp::app::run_app`. `ssh-stamp` has the parts that are the same
+//!    everywhere: `store::ConfigStoreCell`, `uart::BufferedUart`, `net`,
+//!    `dhcp` (feature `dhcp-server`) and `heap` (feature `heap`).
 //! 5. Register the chips and boards in `xtask/src/board.rs` so that
 //!    `cargo xtask <board> build` works for them.
 //!
@@ -72,8 +74,9 @@
 
 pub mod config;
 pub mod error;
+pub mod rng;
 pub mod traits;
 
 pub use config::{BandMode, Parity, UartConfig, UartParams, WifiApConfigStatic};
-pub use error::{FlashError, HalError, HashError, UartError, WifiError};
+pub use error::{FlashError, HalError, HashError, NetworkError, UartError, WifiError};
 pub use traits::*;

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: CC0-1.0
 
-# ESP-IDF Partition Table (wont fit in 4MB targets)
+# ESP-IDF Partition Table (needs 4 MB of flash)
 # Name,   Type, SubType, Offset,   Size,     Flags
 app_config,   data,  nvs,    0x9000,   0x2000,
 # between app_config and otadata there is0x2000 bytes of free space

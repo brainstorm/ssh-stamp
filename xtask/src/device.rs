@@ -34,9 +34,7 @@ pub fn flash(board: &Board, profile: &str, port: &str, config_image: &Path) -> R
     let soc = board.soc;
     let elf = board.elf_path(profile).display().to_string();
 
-    let partitions: Vec<String> = board
-        .partitions
-        .map_or_default(|partition| vec!["--partition-table".to_string(), partition.to_string()]);
+    let partitions = board.partition_args();
 
     eprintln!("=== flashing {elf} to {port} for {soc} ===");
 
