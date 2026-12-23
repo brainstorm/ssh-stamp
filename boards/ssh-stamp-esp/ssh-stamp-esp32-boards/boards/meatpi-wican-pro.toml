@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# MeatPi WiCAN Pro (ESP32-S3-WROOM-1-N16R8), schematic v1.51:
+# https://github.com/meatpiHQ/wican-fw/blob/main/sch/wican_obd_pro_sch_v151.pdf
+url = "https://docs.meatpi.com/wican-pro/hardware/pinout/"
+
+[pins]
+# The on-board OBD interpreter chip, which speaks ELM327-style AT commands at
+# 115200 baud by default. The schematic names these nets from the chip's side
+# (OBD_TXD is GPIO15).
+uart_rx = 15
+uart_tx = 16
+# Straight to the TJA1044 transceiver on the high-speed bus (OBD pins 6/14),
+# independent of the interpreter chip.
+can_tx = 2
+can_rx = 1
+# Internal bus only: RTC, IMU, LED driver and USB-C port controller. Build
+# with `--features i2c` to reach it.
+i2c_sda = 5
+i2c_scl = 6
+
+[gpio]
+# TJA1044 STB, pulled up on the board: low takes it out of standby.
+low = [38]
+# POWER_DOWN of the OBD interpreter chip: low puts it to sleep.
+high = [9]
+
+# Consumed by `cargo xtask`; the BSP build script ignores this section.
+[build]
+chip = "esp32s3"

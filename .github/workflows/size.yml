@@ -41,6 +41,7 @@ jobs:
             { name: "esp32c61-devkitc", xtensa: false },
             { name: "esp32-s2-saola", xtensa: true },
             { name: "meatpi-wican", xtensa: false },
+            { name: "meatpi-wican-pro", xtensa: true },
             { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true },
         ]
     steps:

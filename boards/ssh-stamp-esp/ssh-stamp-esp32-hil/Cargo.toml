@@ -68,6 +68,7 @@ board-esp32c61-devkitc = ["ssh-stamp-esp32/board-esp32c61-devkitc", "board-any",
 board-esp32c6-devkitc = ["ssh-stamp-esp32/board-esp32c6-devkitc", "board-any", "esp32c6"]
 board-esp32-s2-saola = ["ssh-stamp-esp32/board-esp32-s2-saola", "board-any", "esp32s2"]
 board-meatpi-wican = ["ssh-stamp-esp32/board-meatpi-wican", "board-any", "esp32c3"]
+board-meatpi-wican-pro = ["ssh-stamp-esp32/board-meatpi-wican-pro", "board-any", "esp32s3"]
 board-waveshare-esp32-s3-touch-lcd-43 = [
     "ssh-stamp-esp32/board-waveshare-esp32-s3-touch-lcd-43",
     "board-any",

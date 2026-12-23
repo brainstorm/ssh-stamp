@@ -104,6 +104,7 @@ board-esp32c61-devkitc = ["dep:ssh-stamp-esp32-boards", "ssh-stamp-esp32-boards/
 board-esp32c6-devkitc = ["dep:ssh-stamp-esp32-boards", "ssh-stamp-esp32-boards/board-esp32c6-devkitc", "esp32c6"]
 board-esp32-s2-saola = ["dep:ssh-stamp-esp32-boards", "ssh-stamp-esp32-boards/board-esp32-s2-saola", "esp32s2"]
 board-meatpi-wican = ["dep:ssh-stamp-esp32-boards", "ssh-stamp-esp32-boards/board-meatpi-wican", "esp32c3", "can"]
+board-meatpi-wican-pro = ["dep:ssh-stamp-esp32-boards", "ssh-stamp-esp32-boards/board-meatpi-wican-pro", "esp32s3", "can"]
 board-waveshare-esp32-s3-touch-lcd-43 = ["dep:ssh-stamp-esp32-boards", "ssh-stamp-esp32-boards/board-waveshare-esp32-s3-touch-lcd-43", "esp32s3"]
 
 # IC features — select the chip only; activated automatically by board features.
