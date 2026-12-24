@@ -47,7 +47,9 @@ jobs:
             { name: "esp32c6-devkitc", xtensa: false, extra_features: "sftp-ota,mem-probe,bench-loopback,ipv6,i2c" },
             { name: "esp32c61-devkitc", xtensa: false, extra_features: "i2c" },
             { name: "esp32-s2-saola", xtensa: true, extra_features: "i2c" },
-            { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack,i2c" },
+            { name: "meatpi-wican", xtensa: false, extra_features: "sftp-ota,ipv6" },
+            { name: "meatpi-wican-pro", xtensa: true, extra_features: "sftp-ota,ipv6,i2c" },
+            { name: "waveshare-esp32-s3-touch-lcd-43", xtensa: true, extra_features: "can-no-ack" },
             { name: "sipeed-m0s-dock", xtensa: false, hil: false, extra_features: "sftp-ota,ipv6" },
         ]
     steps:

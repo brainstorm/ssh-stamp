@@ -26,7 +26,7 @@ use embassy_net::{Ipv6Cidr, StaticConfigV6};
 use heapless::String;
 use ssh_key::PublicKey;
 use ssh_key::public::KeyData;
-use ssh_stamp_hal::UartParams;
+use ssh_stamp_hal::{CanBitrate, UartParams};
 
 use sunset::packets::Ed25519PubKey;
 use sunset::{KeyType, Result};
@@ -68,6 +68,10 @@ pub struct SSHStampConfig {
     /// UART line parameters (baud, data bits, parity, stop bits) for the
     /// serial bridge. Settable via the `SSH_STAMP_UART_*` env vars.
     pub uart_params: UartParams,
+    /// CAN bus bitrate, settable via the `SSH_STAMP_CAN_BITRATE` env var.
+    /// Not part of this struct's encoding: [`store`](crate::store) keeps it
+    /// in a record of its own, so that `CURRENT_VERSION` did not have to change.
+    pub can_bitrate: CanBitrate,
     /// True until a pubkey is provisioned. Further changes require authentication.
     pub first_login: bool,
 }
@@ -149,6 +153,7 @@ impl SSHStampConfig {
             ipv6_static: None,
             uart_pins,
             uart_params: UartParams::default(),
+            can_bitrate: CanBitrate::default(),
             first_login: true,
         })
     }
@@ -433,6 +438,7 @@ impl<'de> SSHDecode<'de> for SSHStampConfig {
             ipv6_static,
             uart_pins,
             uart_params,
+            can_bitrate: CanBitrate::default(),
             first_login,
         })
     }

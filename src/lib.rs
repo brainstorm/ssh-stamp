@@ -106,6 +106,8 @@
 //! The serial bridge line settings follow the same route through the
 //! `SSH_STAMP_UART_BAUD`, `SSH_STAMP_UART_DATA_BITS`, `SSH_STAMP_UART_PARITY`
 //! and `SSH_STAMP_UART_STOP_BITS` env vars, defaulting to 115200 8N1.
+//! With the `can` feature, `SSH_STAMP_CAN_BITRATE` does the same for the CAN
+//! bus, defaulting to 500 kbit/s.
 //!
 //! ## Testing
 //!

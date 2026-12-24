@@ -68,6 +68,9 @@ async fn main(spawner: Spawner) -> ! {
     ssh_stamp_esp32_boards::select_board!();
     debug!("Active board: {}", B::NAME);
 
+    // Enable pins, standby inputs and the like, before any bus needs them.
+    ssh_stamp_esp32_boards::setup_board_gpios!(peripherals);
+
     let (rx_pin, tx_pin, rx_num, tx_num) = ssh_stamp_esp32_boards::take_uart_pins!(peripherals);
     let pins = EspUartPins {
         rx: rx_pin,
@@ -106,6 +109,9 @@ async fn main(spawner: Spawner) -> ! {
     // Line settings for the bridge; the UART task is configured with them
     // below, so `SSH_STAMP_UART_*` changes take effect on the next boot.
     let uart_params = flash_config.uart_params;
+    // Likewise for `SSH_STAMP_CAN_BITRATE` and the CAN task.
+    #[cfg(feature = "can")]
+    let can_bitrate = flash_config.can_bitrate;
 
     static CONFIG: StaticCell<SunsetMutex<SSHStampConfig>> = StaticCell::new();
     let config: &'static SunsetMutex<SSHStampConfig> = CONFIG.init(SunsetMutex::new(flash_config));
@@ -128,8 +134,10 @@ async fn main(spawner: Spawner) -> ! {
             rx: can_pins.1,
         };
         let can_buf = CAN_BUF.init_with(BufferedCan::new);
-        interrupt_spawner
-            .spawn(can_task(can_buf, peripherals.TWAI0, can_pins).expect("can_task spawn failed"));
+        interrupt_spawner.spawn(
+            can_task(can_buf, peripherals.TWAI0, can_pins, can_bitrate)
+                .expect("can_task spawn failed"),
+        );
         can_buf
     };
 

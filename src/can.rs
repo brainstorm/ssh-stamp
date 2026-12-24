@@ -424,7 +424,7 @@ impl CanParser {
                 reply(&[0xF1, gvret::GET_ANALOG_INPUTS, 0, 0, 0, 0, 0, 0, 0, 0, 0])
             }
             gvret::GET_CANBUS_PARAMS => {
-                // Bus 0 enabled at the fixed hardware bitrate, bus 1 absent.
+                // Bus 0 enabled at the configured bitrate, bus 1 absent.
                 let mut b = [0u8; 12];
                 b[0] = 0xF1;
                 b[1] = gvret::GET_CANBUS_PARAMS;
@@ -446,8 +446,9 @@ impl CanParser {
                 b[1] = gvret::GET_EXT_BUSES;
                 reply(&b)
             }
-            // Accepted but ignored: the bus runs at a fixed bitrate and has
-            // no digital outputs / single-wire / system-type settings.
+            // Accepted but ignored: the bitrate is only set through
+            // `SSH_STAMP_CAN_BITRATE`, and there are no digital outputs /
+            // single-wire / system-type settings.
             gvret::SET_DIG_OUT | gvret::SET_SINGLEWIRE_MODE | gvret::SET_SYSTYPE => {
                 self.gvret = Some(GvretState::Consume(1));
                 None

@@ -94,11 +94,19 @@ ssh -o SendEnv='SSH_STAMP_UART_*' root@192.168.4.1
 ```
 Accepted values: baud `300`-`5000000`, data bits `5`-`8`, parity `none`/`even`/`odd`, stop bits `1`/`2`. Each is persisted independently, so only the ones you send change.
 
+- To set the CAN bus bitrate in bit/s (builds with the `can` feature; defaults to 500000):
+```
+export SSH_STAMP_CAN_BITRATE="250000"
+ssh -o SendEnv=SSH_STAMP_CAN_BITRATE root@192.168.4.1
+```
+Accepts `125000`, `250000`, `500000` or `1000000`.
+
 Notes:
 - `SSH_STAMP_PUBKEY` is accepted on first-boot to add the initial admin key.
 - `SSH_STAMP_WIFI_AP_SSID` and `SSH_STAMP_WIFI_AP_PSK` may be applied while authenticated via pubkey (or on first-boot). After a successful change the device persists the settings and performs a software reset so the new WiFi settings take effect.
 - `SSH_STAMP_WIFI_BAND` selects the AP radio band. Only the ESP32-C5 supports 5GHz; other chips ignore the setting and stay on 2.4GHz.
 - `SSH_STAMP_UART_*` is supported on every target. The bridge configures its UART once at boot, so the device also resets here: the new line settings are live on the next connection.
+- `SSH_STAMP_CAN_BITRATE` also resets the device. Send it with a normal login as shown, not with `ssh -s ... can`: settings are only saved when a shell is requested. Every node on a CAN bus must use the same bitrate, so check it before connecting to a live bus.
 - If you prefer a single-step provisioning, export all three env vars locally and forward them with `SendEnv` in the same SSH invocation.
 
 If your SSH client doesn't forward environment variables by default, use the `-o SendEnv=VAR` option as shown above or configure `SendEnv` in your SSH client config.

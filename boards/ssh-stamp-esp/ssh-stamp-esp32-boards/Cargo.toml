@@ -28,6 +28,8 @@ board-esp32c5-devkitc = []
 board-esp32c61-devkitc = []
 board-esp32c6-devkitc = []
 board-esp32-s2-saola = []
+board-meatpi-wican = []
+board-meatpi-wican-pro = []
 board-waveshare-esp32-s3-touch-lcd-43 = []
 
 [build-dependencies]
