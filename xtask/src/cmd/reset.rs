@@ -7,13 +7,14 @@
 //! Factory resets a board by erasing the non-volatile data partitions and
 //! leaving the bootloader, partition table and firmware intact. Bouffalo
 //! boards have no partition table: their config sector is erased through the
-//! boot ROM.
+//! boot ROM. Baochip boards have no partition table: their config is erased
+//! through the bootloader.
 
-use crate::bflb;
 use crate::board::{self, Board, Family};
 use crate::device::Serial;
 use crate::stack_probe;
 use crate::util::workspace_root;
+use crate::{bao, bflb};
 use anyhow::{Context, Result, bail};
 use clap::{Args as ClapArgs, ValueEnum};
 use esp_idf_part::{DataType, PartitionTable, SubType, Type};
@@ -50,6 +51,8 @@ pub enum Mode {
     ProbeRs,
     /// Through the boot ROM's ISP over USB, Bouffalo chips only.
     Isp,
+    /// Through the bootloader's USB console, Baochip chips only.
+    Boot1,
 }
 
 /// A flash region holding data that a reset erases.
@@ -73,17 +76,20 @@ pub fn run(args: &Args) -> Result<()> {
         Mode::Espflash => espflash_erase(board, args.port.as_deref(), &regions)?,
         Mode::ProbeRs => probe_erase(board, &regions)?,
         Mode::Isp => isp_erase(board, args.port.as_deref(), &regions)?,
+        Mode::Boot1 => boot1_erase(board, args.port.as_deref(), &regions)?,
     }
 
     eprintln!("=== reset complete, the device reboots with a fresh configuration ===");
     Ok(())
 }
 
-/// Espressif boards use espflash, Bouffalo boards their boot ROM, anything
-/// else a debug probe.
+/// Espressif boards use espflash, Bouffalo boards their boot ROM, Baochip
+/// boards their bootloader, anything else a debug probe.
 pub fn default_mode(board: &Board) -> Mode {
     if let Family::Bouffalo { .. } = board.family {
         Mode::Isp
+    } else if let Family::Baochip { .. } = board.family {
+        Mode::Boot1
     } else if Chip::from_str(board.soc).is_ok() {
         Mode::Espflash
     } else {
@@ -104,6 +110,9 @@ pub fn erase_regions(board: &Board, erase_otadata: bool) -> Result<Vec<Region>> 
     if let Family::Bouffalo {
         config: (start, end),
         ..
+    }
+    | Family::Baochip {
+        config: (start, end),
     } = board.family
     {
         return Ok(vec![Region {
@@ -169,6 +178,18 @@ pub fn isp_erase(board: &Board, port: Option<&str>, regions: &[Region]) -> Resul
     Ok(())
 }
 
+/// Erases `regions` through boot1, the bootloader of Baochip boards.
+pub fn boot1_erase(board: &Board, port: Option<&str>, regions: &[Region]) -> Result<()> {
+    if !matches!(board.family, Family::Baochip { .. }) {
+        bail!("{} has no Baochip bootloader to erase through", board.name);
+    }
+    for region in regions {
+        bao::erase(region.offset, region.offset + region.size, port)
+            .with_context(|| format!("erasing the {} region", region.name))?;
+    }
+    bao::boot(port)
+}
+
 /// Erases `regions` over a debug probe using probe-rs.
 pub fn probe_erase(board: &Board, regions: &[Region]) -> Result<()> {
     let mut session = stack_probe::attach_session(board.soc)?;
@@ -217,5 +238,13 @@ mod tests {
         assert_eq!(default_mode(board), Mode::Isp);
         let regions = erase_regions(board, false).unwrap();
         assert_eq!((regions[0].offset, regions[0].size), (0x3F_F000, 0x1000));
+    }
+
+    #[test]
+    fn reset_baochip() {
+        let board = find("dabao").unwrap();
+        assert_eq!(default_mode(board), Mode::Boot1);
+        let regions = erase_regions(board, false).unwrap();
+        assert_eq!((regions[0].offset, regions[0].size), (0x6016_0000, 0x1020));
     }
 }

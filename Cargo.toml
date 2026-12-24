@@ -42,9 +42,9 @@ members = [
     "tools/bflb-isp",
     "xtask",
 ]
-# The BL616 port is its own workspace: bl-hal links riscv-rt 0.18 and esp-hal
-# links esp-riscv-rt, and cargo allows one `links = "riscv-rt"` per lockfile.
-exclude = ["boards/ssh-stamp-bl"]
+# The BL616 and Baochip-1x ports are workspaces of their own: their HALs link
+# riscv-rt 0.18 and esp-hal links esp-riscv-rt, and cargo allows one `links = "riscv-rt"` per lockfile.
+exclude = ["boards/ssh-stamp-bl", "boards/ssh-stamp-bao"]
 # What a `cargo test` / `build` / `check` at the root operates on. Any crates
 # that are buildable on the host are here. The firmware crates are left out
 # and must be run using the `cargo xtask <target> <cargo command>` syntax.

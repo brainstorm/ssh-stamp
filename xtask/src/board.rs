@@ -56,6 +56,13 @@ pub enum Family {
         /// Where the slot a USB flash writes starts.
         slot: u32,
     },
+    /// Baochip chips: built in their own workspace, whose HAL's `riscv-rt`
+    /// clashes with the root workspace's, and flashed through the USB
+    /// console of the chip's second-stage bootloader.
+    Baochip {
+        /// The address range ssh-stamp keeps its config in.
+        config: (u32, u32),
+    },
 }
 
 impl Family {
@@ -64,6 +71,7 @@ impl Family {
         match self {
             Family::Esp => ".",
             Family::Bouffalo { .. } => "boards/ssh-stamp-bl",
+            Family::Baochip { .. } => "boards/ssh-stamp-bao",
         }
     }
 
@@ -72,6 +80,7 @@ impl Family {
         match self {
             Family::Esp => "ssh-stamp-esp32",
             Family::Bouffalo { .. } => "ssh-stamp-bl616",
+            Family::Baochip { .. } => "ssh-stamp-bao1x",
         }
     }
 
@@ -79,7 +88,7 @@ impl Family {
     /// it, for families that ship their own.
     pub fn bootloader(self) -> Option<(&'static str, &'static str)> {
         match self {
-            Family::Esp => None,
+            Family::Esp | Family::Baochip { .. } => None,
             Family::Bouffalo { .. } => Some(("ssh-stamp-bl616-boot", "bootloader")),
         }
     }
@@ -185,6 +194,11 @@ const ESP32S3_RAM: &[(u64, u64)] = &[
 /// Sourced from bl-hal's memory map and the BL616 reference manual.
 const BL616_RAM: &[(u64, u64)] = &[(0x62FC_0000, 0x6301_0000), (0x6301_0000, 0x6303_8000)];
 
+/// The Baochip-1x's main RAM and the part of its DMA RAM the firmware uses.
+///
+/// Sourced from bao1x-embassy's `bao1x.x`.
+const BAO1X_RAM: &[(u64, u64)] = &[(0x5000_0000, 0x5001_F000), (0x6100_0000, 0x6120_0000)];
+
 /// Every board supported by the xtask.
 pub const BOARDS: &[Board] = &[
     Board {
@@ -272,6 +286,40 @@ pub const BOARDS: &[Board] = &[
         build_std: false,
         riscv: true,
         ram: BL616_RAM,
+        partitions: None,
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "dabao",
+        // See the Baochip-1x port's `storage.rs`.
+        family: Family::Baochip {
+            config: (0x6016_0000, 0x6016_1020),
+        },
+        feature: "board-dabao",
+        soc: "bao1x",
+        target: "riscv32imac-unknown-none-elf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        riscv: true,
+        ram: BAO1X_RAM,
+        partitions: None,
+        max_flash_kib: None,
+        max_ram_kib: None,
+    },
+    Board {
+        name: "dabao-w5500",
+        // The Dabao with a W5500 Ethernet module on its header.
+        family: Family::Baochip {
+            config: (0x6016_0000, 0x6016_1020),
+        },
+        feature: "board-dabao-w5500",
+        soc: "bao1x",
+        target: "riscv32imac-unknown-none-elf",
+        toolchain: Toolchain::Workspace,
+        build_std: false,
+        riscv: true,
+        ram: BAO1X_RAM,
         partitions: None,
         max_flash_kib: None,
         max_ram_kib: None,
@@ -815,6 +863,22 @@ mod tests {
         let args = Target::Board(board).selection_args();
         assert_eq!(args[3], "ssh-stamp-bl616");
         assert!(board.target_dir().is_absolute());
+    }
+
+    #[test]
+    fn baochip_boards_build_in_their_workspace() {
+        let board = find("dabao").unwrap();
+        assert!(
+            board
+                .family
+                .workspace_dir()
+                .ends_with("boards/ssh-stamp-bao")
+        );
+        assert_eq!(board.family.bootloader(), None);
+        let args = Target::Board(board).selection_args();
+        assert_eq!(args[3], "ssh-stamp-bao1x");
+        // One firmware image and config layout, with or without Ethernet.
+        assert_eq!(find("dabao-w5500").unwrap().family, board.family);
     }
 
     #[test]

@@ -72,6 +72,16 @@ builds it from there (`cargo xtask sipeed-m0s-dock build --release`), and
 flashes it through the boot ROM with [`tools/bflb-isp`](../tools/bflb-isp); see
 its README.
 
+## The Baochip-1x port
+
+The port to Baochip's Dabao board lives in
+[`boards/ssh-stamp-bao`](../boards/ssh-stamp-bao/README.md), a cargo
+workspace of its own because its HAL needs its own `riscv-rt`. It needs a
+checkout of `bao1x-embassy`, its HAL, next to this repository. The board has no
+radio: SSH runs over a USB network link (`dabao`) or a W5500 Ethernet module
+(`dabao-w5500`). Read its README before flashing a board for the first time, as
+that is irreversible.
+
 ## Everything CI checks
 
 ```
