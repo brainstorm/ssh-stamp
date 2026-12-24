@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Measures the linked firmware using [`espflash`] and [`object`], or the
-//! BL616 image packer for Bouffalo boards.
+//! BL616 image packer for Bouffalo boards. Baochip images are the ELF's own
+//! segments behind a signature block.
 
 use anyhow::{Context, Result, anyhow, bail};
 use espflash::flasher::{FlashData, FlashSettings};
@@ -18,6 +19,10 @@ use bflb_isp::image;
 
 /// The flash a Bouffalo chip maps for execution in place.
 const BOUFFALO_XIP: std::ops::Range<u64> = 0xA000_0000..0xA100_0000;
+
+/// The program slot of a Baochip-1x. The signing tool puts a signature block
+/// at its start.
+const BAOCHIP_SLOT: std::ops::Range<u64> = 0x6006_0000..0x6016_0000;
 
 /// The memory footprint of a firmware.
 #[derive(Debug, Clone, Copy)]
@@ -55,6 +60,10 @@ impl Footprint {
                     Box::new(|addr| BOUFFALO_XIP.contains(&addr)),
                 )
             }
+            Family::Baochip { .. } => (
+                Self::baochip_image_size(&file)?,
+                Box::new(|addr| BAOCHIP_SLOT.contains(&addr)),
+            ),
         };
         let (ram_b, stack_reserved_b) = Self::memory(&file, board, &is_flash, elf)?;
 
@@ -63,6 +72,25 @@ impl Footprint {
             ram_b,
             stack_reserved_b,
         })
+    }
+
+    /// The size of the slot up to the end of the image, which is loaded at
+    /// physical addresses.
+    fn baochip_image_size(file: &File) -> Result<u64> {
+        let object::File::Elf32(elf) = file else {
+            bail!("not a 32-bit ELF");
+        };
+        elf.elf_program_headers()
+            .iter()
+            .filter(|p| p.p_type.get(elf.endian()) == object::elf::PT_LOAD)
+            .map(|p| {
+                let (start, len) = (p.p_paddr.get(elf.endian()), p.p_filesz.get(elf.endian()));
+                (u64::from(start), u64::from(len))
+            })
+            .filter(|(start, len)| *len > 0 && BAOCHIP_SLOT.contains(start))
+            .map(|(start, len)| start + len - BAOCHIP_SLOT.start)
+            .max()
+            .context("no segment in the program slot")
     }
 
     /// Whether an address is in an Espressif chip's flash.
@@ -231,7 +259,7 @@ impl Footprint {
     }
 
     /// The span from `_stack_end` to `_stack_start` which determines stack reserved addresses,
-    /// or from `__estack` to `__sstack` in `riscv-rt`, which Bouffalo boards use.
+    /// or from `__estack` to `__sstack` in `riscv-rt`, which the other boards use.
     ///
     /// See: <https://github.com/esp-rs/esp-hal/blob/esp-hal-v1.1.1/esp-hal/ld/sections/stack.x>
     pub fn stack_span(file: &File, elf: &Path, family: Family) -> Result<(u64, u64)> {
@@ -244,7 +272,9 @@ impl Footprint {
 
         match family {
             Family::Esp => Ok((symbol("_stack_end")?, symbol("_stack_start")?)),
-            Family::Bouffalo { .. } => Ok((symbol("__estack")?, symbol("__sstack")?)),
+            Family::Bouffalo { .. } | Family::Baochip { .. } => {
+                Ok((symbol("__estack")?, symbol("__sstack")?))
+            }
         }
     }
 

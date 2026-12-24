@@ -14,10 +14,13 @@
 //! next to the firmware. Their `run` builds both, then flashes them through
 //! the boot ROM's ISP and prints the USB log, as there is no cargo runner for
 //! it; `BFLB_PORT` picks the ISP port if there are several.
+//!
+//! Baochip boards build in their own workspace, and `run` hands the
+//! firmware to `baoflash`, then prints the USB log.
 
-use crate::bflb;
 use crate::board::{Family, Target};
 use crate::util::shell;
+use crate::{bao, bflb};
 use anyhow::{Context, Result, bail};
 use std::path::PathBuf;
 use xshell::cmd;
@@ -37,7 +40,8 @@ pub fn run(argv: &[String]) -> Result<()> {
     }
 
     let bouffalo = matches!(target.family(), Family::Bouffalo { .. });
-    if bouffalo && action == "test" {
+    let baochip = matches!(target.family(), Family::Baochip { .. });
+    if (bouffalo || baochip) && action == "test" {
         bail!("`{name}` has no hardware-in-the-loop tests yet");
     }
     // Bouffalo boards have no cargo runner: build, then flash from here.
@@ -66,6 +70,11 @@ pub fn run(argv: &[String]) -> Result<()> {
 
     if hil {
         command = command.env(target.runner_env(), target.hil_runner());
+    }
+
+    let bao_run = baochip && action == "run";
+    if bao_run {
+        command = command.env(target.runner_env(), bao::runner()?);
     }
 
     command
@@ -103,6 +112,9 @@ pub fn run(argv: &[String]) -> Result<()> {
             slot,
             port.as_deref(),
         )?;
+        bflb::monitor()?;
+    }
+    if bao_run {
         bflb::monitor()?;
     }
     Ok(())

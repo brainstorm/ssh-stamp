@@ -10,6 +10,7 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
+mod bao;
 mod bflb;
 mod board;
 mod cmd;
