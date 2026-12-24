@@ -38,7 +38,7 @@ The API docs for each crate are published on docs.rs:
 
 ## Targets
 
-Espressif ICs are the main target. There is also a port to the [Bouffalo BL616](boards/ssh-stamp-bl/README.md); others, such as the Raspberry Pico2, are planned.
+Espressif ICs are the main target. There are also ports to the [Bouffalo BL616](boards/ssh-stamp-bl/README.md) and the [Baochip-1x](boards/ssh-stamp-bao/README.md) (Dabao board); others, such as the Raspberry Pico2, are planned.
 
 ## Acknowledgement
 
