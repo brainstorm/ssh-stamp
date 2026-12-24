@@ -1,0 +1,77 @@
+# SPDX-FileCopyrightText: 2026 Roman Valls Guimera <brainstorm@nopcode.org>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "ssh-stamp-bao1x"
+authors = ["Roman Valls Guimera <brainstorm@nopcode.org>"]
+description = "Baochip-1x port of ssh-stamp, with SSH over USB or Ethernet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "ssh-stamp-bao1x"
+path = "src/bin/ssh-stamp-bao1x.rs"
+test = false
+doctest = false
+bench = false
+
+[lib]
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+ssh-stamp = { workspace = true }
+ssh-stamp-hal = { workspace = true }
+bao1x-embassy = { workspace = true }
+riscv-rt = "0.18"
+
+embassy-executor = { version = "0.10", features = [
+    "platform-riscv32",
+    "executor-thread",
+] }
+embassy-futures = "0.1.2"
+embassy-net = { version = "0.8", features = [
+    "tcp",
+    "udp",
+    "medium-ethernet",
+] }
+embassy-net-wiznet = { version = "0.3", optional = true }
+embassy-sync = "0.8"
+embassy-time = "0.5"
+embassy-usb = "0.6"
+embassy-usb-logger = "0.6"
+
+edge-dhcp = "0.7"
+edge-nal = "0.6"
+edge-nal-embassy = "0.8"
+
+embedded-hal = { version = "1.0", optional = true }
+embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
+embedded-io-async = "0.7"
+embedded-storage = "0.3.1"
+getrandom = "0.4"
+heapless = "0.9"
+# `init_from_slice` is safe, and the workspace forbids `unsafe_code`.
+linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
+log = "0.4"
+static_cell = "2.1"
+sunset-async = { version = "0.6.0", default-features = false, features = [
+    "multi-thread",
+] }
+zeroize = { version = "1", default-features = false }
+
+[features]
+default = ["board-dabao"]
+# Baochip's evaluation board: USB on the chip's own port, UART2 on the header.
+board-dabao = []
+# The same board with a W5500 Ethernet module on its header, which takes the
+# place of the USB network link. The USB port keeps the log.
+board-dabao-w5500 = ["board-dabao", "dep:embassy-net-wiznet", "dep:embedded-hal", "dep:embedded-hal-bus"]
+
+[lints]
+workspace = true
